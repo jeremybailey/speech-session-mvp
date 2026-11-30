@@ -148,18 +148,24 @@ private struct IntroAgreementView: View {
                             Label("Your acceptance is recorded with your account, date, and agreement version.", systemImage: "checkmark.shield")
                                 .font(StoryDesignTokens.font(.footnote)).foregroundStyle(StoryDesignTokens.secondaryInk)
                                 .fixedSize(horizontal: false, vertical: true)
-                            Button { Task { await state.accept(auth: auth) } } label: {
-                                HStack(spacing: 10) {
-                                    if state.busy { ProgressView().tint(StoryDesignTokens.onAction) }
-                                    Text(state.busy ? "Confirming…" : document.action)
-                                        .font(StoryDesignTokens.font(.headline, weight: .semibold))
-                                }
-                                .foregroundStyle(StoryDesignTokens.onAction)
-                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            let actionLabel = HStack(spacing: 10) {
+                                if state.busy { ProgressView().tint(StoryDesignTokens.onAction) }
+                                Text(state.busy ? "Confirming…" : document.action)
+                                    .font(StoryDesignTokens.font(.headline, weight: .semibold))
                             }
-                            .storyControlStyle(prominent: true)
-                            .buttonBorderShape(.roundedRectangle(radius: 16))
-                            .disabled(state.busy)
+                            .foregroundStyle(StoryDesignTokens.onAction)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            if state.busy {
+                                actionLabel
+                                    .background(StoryDesignTokens.primaryButtonFill, in: RoundedRectangle(cornerRadius: 16))
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel("Confirming…")
+                            } else {
+                                Button { Task { await state.accept(auth: auth) } } label: { actionLabel }
+                                    .storyControlStyle(prominent: true)
+                                    .buttonBorderShape(.roundedRectangle(radius: 16))
+                            }
                             Text("Agreement \(document.version)")
                                 .font(StoryDesignTokens.font(.caption)).foregroundStyle(StoryDesignTokens.secondaryInk)
                         }
