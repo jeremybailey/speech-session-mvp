@@ -532,8 +532,12 @@ struct StoryLabView: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:24) {
                         if visibleChat.isEmpty {
-                            Text("Ask anything").font(StoryDesignTokens.pageTitle).padding(.top,32)
-                            Text(chatRecord.map { "About " + $0.displayTitle } ?? "About your health story and records").font(StoryDesignTokens.body).foregroundStyle(StoryDesignTokens.secondaryInk)
+                            Text(chatRecord.map { "Ask anything about " + $0.displayTitle } ?? "Ask anything about your health story and records")
+                                .font(StoryDesignTokens.heading(.largeTitle, weight: .regular))
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 32)
                         }
                         ForEach(visibleChat){item in
                             VStack(alignment:.leading,spacing:12) {
@@ -1695,6 +1699,7 @@ private struct SummaryStageFailure:Error {
                 let sourceKey=SHA256.hash(data:try encoder.encode(frozen)).map{String(format:"%02x",$0)}.joined()
                 var proposed = ServiceSummaryRequest(id:serviceID,kind:"practitioner",target:"practitioner",sourceRevision:sourceKey,publicationRevision:id.uuidString,template:"practitioner",evidence:frozen.evidence,structuredLabs:!frozen.labs.isEmpty,patientName:frozen.patientName)
                 proposed.practitionerPolicy = "founder-v1"
+                proposed.processingTier = "luna-targeted-fast-v1"
                 let preparedFormatter = DateFormatter(); preparedFormatter.locale = Locale(identifier:"en_US_POSIX"); preparedFormatter.dateFormat = "yyyy-MM-dd"
                 proposed.preparedDate = preparedFormatter.string(from: Date())
                 let request = try await store.prepareServiceSummary(proposed)

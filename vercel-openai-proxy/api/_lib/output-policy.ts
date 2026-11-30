@@ -13,9 +13,9 @@ export function outputTokenLimit(model: string, stage: string): number {
 
 // A worker upgrade must not enlarge requests already queued under a smaller
 // reservation. The persisted reservation pins the safe limit for those jobs.
-export function reservedOutputTokenLimit(model: string, stage: string, reserved: string | number): number {
+export function reservedOutputTokenLimit(model: string, stage: string, reserved: string | number, version?: string): number {
   const desired = outputTokenLimit(model, stage);
-  if (BigInt(reserved) >= BigInt(reservation(model, desired))) return desired;
-  if (BigInt(reserved) >= BigInt(reservation(model, 6_000))) return 6_000;
+  if (BigInt(reserved) >= BigInt(reservation(model, desired, version))) return desired;
+  if (BigInt(reserved) >= BigInt(reservation(model, 6_000, version))) return 6_000;
   throw new Error('insufficient_output_reservation');
 }

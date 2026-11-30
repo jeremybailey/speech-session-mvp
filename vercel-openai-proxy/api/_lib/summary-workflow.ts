@@ -4,16 +4,18 @@ import {splitHandoffItems} from './summary-punctuation';
 import {createHash} from 'node:crypto';
 import {Payload,validatePayload} from './ledger';
 export const summaryContract='summary-workflow-v1';
+export const targetedLunaFast='luna-targeted-fast-v1';
 export const recordHeadings=['Chief Complaint','Symptoms','Findings','Medications','Care Plans','Care team & contacts','Vaccinations','Allergies','Tests & Labs','Biopsychosocial Context','Other Notes'];
 export const practitionerHeadings=['Clinical Snapshot','Care Coordination Summary','Appointment Preparation Brief','Comprehensive Health History','Condition-Specific Summary','Care Plan & Interventions','Labs & Investigations'];
 export type Evidence={id:string;text:string;title?:string;timelineLabel?:string};
-export type SummaryInput={practitionerPolicy?:typeof founderPolicy;preparedDate?:string;id:string;contract:typeof summaryContract;kind:'record'|'practitioner'|'overview';target:string;sourceRevision:string;publicationRevision:string;template:'visit'|'detailed'|'practitioner'|'overview';evidence:Evidence[];structuredLabs?:boolean;pipeline?:'compact-v2';patientName?:string};
+export type SummaryInput={processingTier?:typeof targetedLunaFast;practitionerPolicy?:typeof founderPolicy;preparedDate?:string;id:string;contract:typeof summaryContract;kind:'record'|'practitioner'|'overview';target:string;sourceRevision:string;publicationRevision:string;template:'visit'|'detailed'|'practitioner'|'overview';evidence:Evidence[];structuredLabs?:boolean;pipeline?:'compact-v2';patientName?:string};
 export type Point={conditionGroup?:string|null;careStatus?:string|null;timeLabel?:string|null;temporal?:SummaryTemporal;coordinationIDs?:string[];historyIDs?:string[];heading:string;text:string;citationIDs:string[];topic:string|null;recipient:string|null;stance:string|null;subjectCitation:string|null;responseCitation:string|null;visitSection:string|null};
-export type Step={key:string;phase:'draft'|'check'|'merge'|'audit';dependencies:string[];evidenceIDs:string[]};
+export type Step={key:string;phase:'draft'|'check'|'merge'|'audit';dependencies:string[];evidenceIDs:string[];serviceTier?:'fast'};
 export const uuid=(s:unknown):s is string=>typeof s==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
 export function canonical(v:any):string {return Array.isArray(v)?'['+v.map(canonical).join(',')+']':v&&typeof v==='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canonical(v[k])).join(',')+'}':JSON.stringify(v);}
 export const digest=(s:string)=>createHash('sha256').update(s).digest('hex');
 export function validateSummaryInput(v:any):SummaryInput {
+ if(v?.processingTier!==undefined && (v.processingTier!==targetedLunaFast || v.kind!=='practitioner'))throw Error('invalid_summary_input');
  if(v?.practitionerPolicy!==undefined && (v.practitionerPolicy!==founderPolicy || v.kind!=='practitioner' || typeof v.preparedDate!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(v.preparedDate)))throw Error('invalid_summary_input');
  if(!v||(v.patientName!==undefined&&(typeof v.patientName!=='string'||!v.patientName.trim()||v.patientName.length>200))||!uuid(v.id)||v.contract!==summaryContract||!['record','practitioner','overview'].includes(v.kind)||
  !['target','sourceRevision','publicationRevision'].every(k=>typeof v[k]==='string'&&v[k].length>0&&v[k].length<=256)||
@@ -25,7 +27,7 @@ export function validateSummaryInput(v:any):SummaryInput {
  // Discard only empty evidence, preserving all meaningful text and citation IDs.
  const evidence=v.evidence.filter((e:any)=>e.text.trim().length>0);
  if(!evidence.length)throw Error('invalid_summary_input');
- return {...(v.practitionerPolicy===founderPolicy?{practitionerPolicy:founderPolicy,preparedDate:v.preparedDate}:{}),...(typeof v.patientName==='string'?{patientName:v.patientName.trim()}:{}),id:v.id.toLowerCase(),contract:summaryContract,kind:v.kind,target:v.target,sourceRevision:v.sourceRevision,publicationRevision:v.publicationRevision,template:v.template,evidence:evidence.map((e:any)=>({id:e.id,text:e.text,...(typeof e.title==='string'?{title:e.title.slice(0,160)}:{}),...(typeof e.timelineLabel==='string'&&e.timelineLabel.length<=100?{timelineLabel:e.timelineLabel}:{})})),structuredLabs:v.structuredLabs===true,...(v.pipeline==='compact-v2'?{pipeline:'compact-v2' as const}:{})};
+ return {...(v.processingTier===targetedLunaFast?{processingTier:targetedLunaFast}:{}),...(v.practitionerPolicy===founderPolicy?{practitionerPolicy:founderPolicy,preparedDate:v.preparedDate}:{}),...(typeof v.patientName==='string'?{patientName:v.patientName.trim()}:{}),id:v.id.toLowerCase(),contract:summaryContract,kind:v.kind,target:v.target,sourceRevision:v.sourceRevision,publicationRevision:v.publicationRevision,template:v.template,evidence:evidence.map((e:any)=>({id:e.id,text:e.text,...(typeof e.title==='string'?{title:e.title.slice(0,160)}:{}),...(typeof e.timelineLabel==='string'&&e.timelineLabel.length<=100?{timelineLabel:e.timelineLabel}:{})})),structuredLabs:v.structuredLabs===true,...(v.pipeline==='compact-v2'?{pipeline:'compact-v2' as const}:{})};
 }
 export function summaryPlan(input:SummaryInput):Step[] {
  if(input.kind==='practitioner'&&input.pipeline==='compact-v2')return compactSummaryPlan(input);
@@ -55,6 +57,20 @@ function compactSummaryPlan(input:SummaryInput):Step[]{
  batches.forEach((ids,i)=>steps.push({key:`audit:${i}`,phase:'audit',dependencies:level,evidenceIDs:ids}));
  const finals=merge(batches.map((_,i)=>`audit:${i}`),'final');
  steps.push({key:'final:publish:check',phase:'check',dependencies:finals,evidenceIDs:[]});return steps;
+}
+export function largestSummaryBatchSteps(input: SummaryInput, plan: Step[]): Set<string> {
+ const sizes = new Map(input.evidence.map(record => [record.id, Buffer.byteLength(JSON.stringify(record))]));
+ const largest = plan.filter(step => step.phase === 'draft').reduce((current, draft) => {
+  const bytes = draft.evidenceIDs.reduce((sum, id) => sum + (sizes.get(id) ?? 0), 0);
+  return bytes > current.bytes ? { key: draft.key, bytes } : current;
+ }, { key: '', bytes: 0 });
+ return largest.key ? new Set([largest.key, largest.key.replace('draft:', 'audit:')]) : new Set();
+}
+export function admissionSummaryPlan(input: SummaryInput, fastEnabled: boolean): Step[] {
+ const plan = summaryPlan(input);
+ if (!fastEnabled || input.processingTier !== targetedLunaFast) return plan;
+ const fast = largestSummaryBatchSteps(input, plan);
+ return plan.map(step => fast.has(step.key) ? { ...step, serviceTier: 'fast' } : step);
 }
 const object=(properties:any)=>({type:'object',properties,required:Object.keys(properties),additionalProperties:false});
 const nullable=(p:any)=>({anyOf:[p,{type:'null'}]});

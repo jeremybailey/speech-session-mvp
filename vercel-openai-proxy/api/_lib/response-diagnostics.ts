@@ -5,16 +5,19 @@ export type ResponseDiagnostics = {
   providerLifecycleSeconds?: number;
   collectionDelaySeconds?: number;
   providerHTTPStatus?: number;
+  providerServiceTier?: 'default' | 'standard' | 'fast' | 'priority';
   incompleteReason?: 'max_output_tokens' | 'content_filter' | 'other';
   outputTokenLimit: number;
   reasoningTokens?: number;
 };
 export function responseDiagnostics(response: unknown, outputTokenLimit: number, nowSeconds = Date.now() / 1000): ResponseDiagnostics {
-  const r = response as {created_at?: unknown; completed_at?: unknown; status?: unknown; incomplete_details?: {reason?: unknown};
+  const r = response as {created_at?: unknown; completed_at?: unknown; status?: unknown; service_tier?: unknown; incomplete_details?: {reason?: unknown};
     usage?: {output_tokens_details?: {reasoning_tokens?: unknown}}} | null;
   const metadata: ResponseDiagnostics = {outputTokenLimit};
   if (typeof r?.status === 'string' && ['completed','incomplete','failed','cancelled','queued','in_progress'].includes(r.status))
     metadata.providerStatus = r.status;
+  const tier = r?.service_tier;
+  if (tier === 'default' || tier === 'standard' || tier === 'fast' || tier === 'priority') metadata.providerServiceTier = tier;
   const reason = r?.incomplete_details?.reason;
   if (reason != null) metadata.incompleteReason = reason === 'max_output_tokens' || reason === 'content_filter' ? reason : 'other';
   const tokens = r?.usage?.output_tokens_details?.reasoning_tokens;

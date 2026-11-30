@@ -5,14 +5,25 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {Pool} from 'pg';
-import {validateSummaryInput,summaryPlan,summaryPayload,validatePoints,editorialRepairCandidate,applyEditorialRepair,summaryResult,SummaryInput,digest,confirmedSummaryProviderFailure} from '../api/_lib/summary-workflow';
+import {validateSummaryInput,summaryPlan,admissionSummaryPlan,targetedLunaFast,summaryPayload,validatePoints,editorialRepairCandidate,applyEditorialRepair,summaryResult,SummaryInput,digest,confirmedSummaryProviderFailure} from '../api/_lib/summary-workflow';
 import {submitSummary,advanceSummary,resumeSummary,summaryStatus,acknowledgeSummary,cancelSummary,cleanupSummaries,runSummary} from '../api/_lib/summary-workflow-store';
 import {database,claim,settle,transaction} from '../api/_lib/ledger';
+import {estimate,lunaFastPricingVersion,pricingVersion} from '../api/_lib/pricing';
 function input(kind:'record'|'practitioner'|'overview'='record'):SummaryInput{return {id:randomUUID(),contract:'summary-workflow-v1',kind,target:randomUUID(),sourceRevision:'source-1',publicationRevision:'edit-1',template:kind==='record'?'detailed':kind,evidence:[{id:'1001',text:'Declined a sweep today. May reconsider next week.'}]};}
 const point={heading:'Care Plans',text:'Declined a sweep today. May reconsider next week.',citationIDs:['1001'],topic:'sweep',recipient:'unspecified',stance:'declined',subjectCitation:'1001',responseCitation:'1001',visitSection:null};
 test('contracts reject unbounded, duplicate and ambiguous inputs',()=>{
  const p=input();assert.equal(validateSummaryInput(p).id,p.id);
  for(const bad of [{...p,evidence:[...p.evidence,...p.evidence]},{...p,template:'unknown'},{...p,evidence:[{id:'1001',text:'a'.repeat(24001)}]},{...p,contract:'future'}])assert.throws(()=>validateSummaryInput(bad));
+});
+test('Luna Fast is opt-in and applies only to the largest draft and audit',()=>{
+ const p=validateSummaryInput({...input('practitioner'),pipeline:'compact-v2',processingTier:targetedLunaFast,
+  evidence:Array.from({length:6},(_,i)=>({id:String(i),text:'Synthetic source. '.repeat(1050)}))});
+ assert.throws(()=>validateSummaryInput({...input(),processingTier:targetedLunaFast}),/invalid_summary_input/);
+ assert.deepEqual(admissionSummaryPlan(p,false),summaryPlan(p));
+ assert.deepEqual(admissionSummaryPlan({...p,processingTier:undefined},true),summaryPlan(p));
+ const fast=admissionSummaryPlan(p,true);
+ assert.deepEqual(fast.filter(step=>step.serviceTier==='fast').map(step=>step.key),['draft:0','audit:0']);
+ assert.deepEqual(fast.map(({serviceTier,...step})=>step),summaryPlan(p));
 });
 test('all original evidence has extraction, verification and final audit; hierarchy has no forward dependency',()=>{
  const p=input();p.evidence=Array.from({length:12},(_,i)=>({id:String(1001+i),text:'a'.repeat(15000)}));
@@ -204,6 +215,28 @@ test('durability, ownership, receipts, cancellation, expiry and uncertain calls 
   const baseline=input('practitioner');baseline.evidence=fast.evidence;
   await submitSummary(speedOwner,baseline);assert.equal((await advanceSummary(baseline.id)).length,3);
   await cancelSummary(speedOwner,baseline.id);
+  // An accepted request retains targeted tiers after the admission flag is disabled.
+  const tiered=input('practitioner');
+  tiered.pipeline='compact-v2';tiered.processingTier=targetedLunaFast;
+  process.env.AI_SUMMARY_LUNA_FAST='true';
+  await submitSummary(speedOwner,tiered);
+  delete process.env.AI_SUMMARY_LUNA_FAST;
+  const [tieredDraft]=await advanceSummary(tiered.id);
+  const tieredClaim=await claim(tieredDraft);
+  const usage={input_tokens:200,output_tokens:50};
+  assert.equal(tieredClaim?.pricing_version,lunaFastPricingVersion);
+  await settle(tieredDraft,'completed',usage,JSON.stringify({points:[]}),'fixture-downgrade',{outputTokenLimit:16000,providerServiceTier:'default'});
+  assert.equal(Number((await setup.query('SELECT cost_nusd FROM ai_jobs WHERE id=$1',[tieredDraft])).rows[0].cost_nusd),
+   estimate('gpt-6-luna',usage,pricingVersion));
+  const [tieredCheck]=await advanceSummary(tiered.id);
+  assert.equal((await claim(tieredCheck))?.pricing_version,pricingVersion);
+  await settle(tieredCheck,'completed',usage,JSON.stringify({points:[]}));
+  const [tieredAudit]=await advanceSummary(tiered.id);
+  assert.equal((await claim(tieredAudit))?.pricing_version,lunaFastPricingVersion);
+  await settle(tieredAudit,'completed',usage,JSON.stringify({points:[]}),'fixture-fast',{outputTokenLimit:16000,providerServiceTier:'fast'});
+  assert.equal(Number((await setup.query('SELECT cost_nusd FROM ai_jobs WHERE id=$1',[tieredAudit])).rows[0].cost_nusd),
+   estimate('gpt-6-luna',usage,lunaFastPricingVersion));
+  await cancelSummary(speedOwner,tiered.id);
   // Six-way admission degrades to the funded capacity instead of failing a run.
   const reserve=Number((await setup.query('SELECT reserve_nusd FROM ai_jobs WHERE id=$1',[fastChildren[0]])).rows[0].reserve_nusd);
   const budget='bounded-'+randomUUID();await setup.query('INSERT INTO ai_budgets(id,limit_nusd) VALUES($1,$2)',[budget,3*reserve]);

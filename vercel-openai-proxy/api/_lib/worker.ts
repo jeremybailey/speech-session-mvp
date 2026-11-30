@@ -1,4 +1,5 @@
 import OpenAI from "openai";
+import { lunaFastPricingVersion } from "./pricing";
 import {storyDraftText} from "./story-stream";
 import { claim, cleanup, database, settle } from "./ledger";
 import { modelOptions } from "./model-policy";
@@ -41,7 +42,7 @@ export async function runJob(id?: string): Promise<number> {
     } else {
       const schema = job.payload.response_format.json_schema as Record<string, unknown>;
       const client = new OpenAI({ maxRetries: 0, timeout: background ? 15_000 : job.payload.stage === 'whole-history-generation' ? 270_000 : 100_000 });
-      const outputLimit = reservedOutputTokenLimit(job.model, job.payload.stage, job.reserve_nusd);
+      const outputLimit = reservedOutputTokenLimit(job.model, job.payload.stage, job.reserve_nusd, job.pricing_version);
       if (background) {
         await database().query(
           "UPDATE ai_payloads SET payload=payload||'{\"provider_background\":true}'::jsonb WHERE job_id=$1",
@@ -49,7 +50,7 @@ export async function runJob(id?: string): Promise<number> {
         );
       }
       const providerStarted = performance.now();
-      const parameters = { model: job.model, store: false, service_tier: "default",
+      const parameters = { model: job.model, store: false, service_tier: job.pricing_version === lunaFastPricingVersion ? "fast" : "default",
         ...(background ? { background: true, metadata: { health_job_id: job.id } } : {}),
         max_output_tokens: outputLimit,
         ...modelOptions(job.model, job.reasoning_effort),
@@ -89,7 +90,7 @@ export async function runJob(id?: string): Promise<number> {
   } catch (error) {
     if (error instanceof ProviderResponsePending) throw error;
     if (error instanceof OpenAI.APIError && [400,401,403,404,413,422,429].includes(error.status ?? 0)) {
-      const outputLimit=reservedOutputTokenLimit(job.model,job.payload.stage,job.reserve_nusd);
+      const outputLimit=reservedOutputTokenLimit(job.model,job.payload.stage,job.reserve_nusd,job.pricing_version);
       await settle(job.id,"incomplete",{input_tokens:0,output_tokens:0},undefined,undefined,
         {outputTokenLimit:outputLimit,providerStatus:"rejected",providerHTTPStatus:error.status});
       return 1;
@@ -122,6 +123,7 @@ export async function collectBackgroundResponse(job: {
   provider_id: string;
   model: string;
   reserve_nusd: string;
+  pricing_version?: string;
   started_at: Date | string;
   payload: { stage: string };
 }, runtime = { retrieve: retrieveBackgroundResponse, settle }) {
@@ -137,7 +139,7 @@ export async function collectBackgroundResponse(job: {
     throw new ProviderResponsePending();
   }
   if (result.status === "queued" || result.status === "in_progress") throw new ProviderResponsePending();
-  const outputLimit = reservedOutputTokenLimit(job.model, job.payload.stage, job.reserve_nusd);
+  const outputLimit = reservedOutputTokenLimit(job.model, job.payload.stage, job.reserve_nusd, job.pricing_version);
   try {
     await runtime.settle(
       job.id, result.status === "completed" && result.output_text ? "completed" : "incomplete",

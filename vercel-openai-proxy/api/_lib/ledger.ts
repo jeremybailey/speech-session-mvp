@@ -1,7 +1,7 @@
 import { enforceFastDetailsBudget, fastDetailsEnabled } from './fast-details-experiment';
 import { Pool, PoolClient } from "pg";
 import { createHmac, randomUUID } from "node:crypto";
-import { estimate, pricingVersion, reservation, Usage } from "./pricing";
+import { estimate, lunaFastPricingVersion, pricingVersion, reservation, Usage } from "./pricing";
 import { modelIdentity, ProcessingModel, summaryModelPolicy } from "./model-policy";
 import { outputTokenLimit } from './output-policy';
 import type { ResponseDiagnostics } from './response-diagnostics';
@@ -74,9 +74,12 @@ export async function retryExpiredResult(owner:string,payload:Payload,expiredID:
 }
 
 // Allows a workflow checkpoint and its budgeted step to be committed together.
-export async function submitWithinTransaction(db: PoolClient, owner: string, payload: Payload, budgetID = process.env.AI_BUDGET_ID, model: ProcessingModel = 'gpt-4o-mini', effort = 'low', reuseScope?: string, retryAttempt?: string) {
+export async function submitWithinTransaction(db: PoolClient, owner: string, payload: Payload, budgetID = process.env.AI_BUDGET_ID, model: ProcessingModel = 'gpt-4o-mini', effort = 'low', reuseScope?: string, retryAttempt?: string, serviceTier: "default" | "fast" = "default") {
   if (retryAttempt !== undefined && (!reuseScope || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(retryAttempt))) throw new Error('invalid_request');
+  const jobPricingVersion = serviceTier === "fast" ? lunaFastPricingVersion : pricingVersion;
+  if (serviceTier === "fast" && model !== "gpt-6-luna") throw Error("price_unavailable");
   let hash = requestHash(owner, payload, model, effort);
+  if (serviceTier === "fast") hash += ":luna-fast-v1";
   if (!budgetID) throw new Error("budget_unavailable");
     // Lock global budget before checking dedupe: submissions across all users serialize safely.
     const budget = (await db.query("SELECT * FROM ai_budgets WHERE id=$1 FOR UPDATE", [budgetID])).rows[0];
@@ -101,13 +104,13 @@ export async function submitWithinTransaction(db: PoolClient, owner: string, pay
       prior = (await db.query('SELECT id,state FROM ai_jobs WHERE owner=$1 AND request_hash=$2', [owner, hash])).rows[0];
     }
     if (prior) return {...prior,reused:true};
-    const reserve = reservation(model, outputTokenLimit(model, payload.stage));
+    const reserve = reservation(model, outputTokenLimit(model, payload.stage), jobPricingVersion);
     if (BigInt(budget.used_nusd) + BigInt(budget.reserved_nusd) + BigInt(reserve) > BigInt(budget.limit_nusd)) throw new Error("budget_exhausted");
     await enforceFastDetailsBudget(db, owner, reserve);
     const id = randomUUID();
     await db.query("UPDATE ai_budgets SET reserved_nusd=reserved_nusd+$2 WHERE id=$1", [budgetID, reserve]);
     await db.query(`INSERT INTO ai_jobs(id,owner,request_hash,stage,model,pricing_version,budget_id,state,reserve_nusd,workload_type,reasoning_effort)
-      VALUES($1,$2,$3,$4,$9,$5,$6,'queued',$7,$8,$10)`, [id,owner,hash,payload.stage,pricingVersion,budgetID,reserve,workloadType(payload.workload_type),model,effort]);
+      VALUES($1,$2,$3,$4,$9,$5,$6,'queued',$7,$8,$10)`, [id,owner,hash,payload.stage,jobPricingVersion,budgetID,reserve,workloadType(payload.workload_type),model,effort]);
     // Keep the original request hash so polling, retries and cancellation agree.
     await db.query("INSERT INTO ai_payloads(job_id,payload) VALUES($1,$2)", [id,jsonbPayload(payload)]);
     return { id, state: "queued",reused:false };
@@ -128,7 +131,10 @@ export async function settle(id: string, state: "completed"|"incomplete"|"uncert
   await transaction(async db => {
     const job = (await db.query("SELECT * FROM ai_jobs WHERE id=$1 FOR UPDATE", [id])).rows[0];
     if (!job || job.state !== "running") return;
-    const cost = estimate(job.model, usage, job.pricing_version);
+    const servedStandard = diagnostics?.providerServiceTier === "default" || diagnostics?.providerServiceTier === "standard";
+    const settledPricingVersion = job.pricing_version === lunaFastPricingVersion && servedStandard
+      ? pricingVersion : job.pricing_version;
+    const cost = estimate(job.model, usage, settledPricingVersion);
     // Missing/invalid usage remains an unresolved charge with the full reservation held.
     const finalState = cost === null ? "uncertain" : state;
     if (cost !== null) await db.query(`UPDATE ai_budgets SET reserved_nusd=reserved_nusd-$2,

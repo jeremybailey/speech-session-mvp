@@ -69,8 +69,8 @@ enum StoryDesignTokens {
         return UIFont(descriptor: descriptor, size: size)
     }
 
-    static func heading(_ style: Font.TextStyle) -> Font {
-        .custom(headingFamily, size: baseSize(uiStyle(style)), relativeTo: style).bold()
+    static func heading(_ style: Font.TextStyle, weight: Font.Weight = .bold) -> Font {
+        .custom(headingFamily, size: baseSize(uiStyle(style)), relativeTo: style).weight(weight)
     }
 
     static let pageTitle = heading(.largeTitle)

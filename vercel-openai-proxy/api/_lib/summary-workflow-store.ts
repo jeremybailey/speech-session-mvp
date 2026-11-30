@@ -6,7 +6,7 @@ import {database,transaction,submitWithinTransaction,jsonbPayload} from './ledge
 import {runJob} from './worker';
 import {mayReplaceUnconfirmedStep} from './summary-retry-policy';
 import {jobQueue} from './queue';
-import {canonical,digest,validateSummaryInput,summaryPlan,summaryPayload,validatePoints,repairAuditCoverage,auditCoverageReferenceFailure,auditSourceCoverageFailure,editorialRepairCandidate,applyEditorialRepair,summaryResult,SummaryInput,Step,Point,confirmedSummaryProviderFailure,confirmedSummaryOutputLimit,isConcisePublicationStep} from './summary-workflow';
+import {canonical,digest,validateSummaryInput,admissionSummaryPlan,summaryPayload,validatePoints,repairAuditCoverage,auditCoverageReferenceFailure,auditSourceCoverageFailure,editorialRepairCandidate,applyEditorialRepair,summaryResult,SummaryInput,Step,Point,confirmedSummaryProviderFailure,confirmedSummaryOutputLimit,isConcisePublicationStep} from './summary-workflow';
 const active=['queued','running','retry_scheduled'];
 export const summaryTopic='summary-workflows';
 export function summariesEnabled(kind?:string){return process.env.AI_DURABLE_ENABLED==='true'&&process.env.AI_QUEUE_ENABLED==='true'&&process.env.AI_SUMMARY_WORKFLOWS_ENABLED==='true'&&(!kind||(process.env.AI_SUMMARY_WORKFLOW_KINDS??'practitioner').split(',').includes(kind));}
@@ -14,7 +14,7 @@ async function wake(db:any,id:string,seconds=0){await db.query(`INSERT INTO ai_s
 export async function submitSummary(owner:string,value:unknown,uploadExpiry?:Date){
  const input=validateSummaryInput(value);if(!summariesEnabled(input.kind))throw Error('summary_disabled');
  const secret=process.env.AI_DEDUPE_SECRET;if(!secret)throw Error('dedupe_secret_unavailable');
- const hash=createHmac('sha256',secret).update(canonical([owner,input])).digest('hex'),plan=summaryPlan(input);
+ const hash=createHmac('sha256',secret).update(canonical([owner,input])).digest('hex'),plan=admissionSummaryPlan(input,process.env.AI_SUMMARY_LUNA_FAST==='true');
  return transaction(async db=>{
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',['summary:'+owner]);
   if((await db.query('SELECT 1 FROM ai_summary_cancellations WHERE owner=$1 AND id=$2',[owner,input.id])).rows.length)return {id:input.id,state:'cancelled'};
@@ -216,7 +216,7 @@ export async function advanceSummary(id:string):Promise<string[]>{return transac
   if(calls>=w.max_calls){await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='workflow_limit' WHERE id=$1",[id]);return [];}
   try {
    const payload=summaryPayload(input,step,outputs,row.attempt,row.output??undefined);
-   const child=await submitWithinTransaction(db,w.owner,payload,w.budget_id,'gpt-6-luna',summaryReasoning(w.execution_policy,step));
+   const child=await submitWithinTransaction(db,w.owner,payload,w.budget_id,'gpt-6-luna',summaryReasoning(w.execution_policy,step),undefined,undefined,step.serviceTier);
    await db.query('INSERT INTO ai_summary_children(workflow_id,job_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,child.id]);
    await db.query('UPDATE ai_payloads SET expires_at=LEAST(expires_at,$2) WHERE job_id=$1',[child.id,w.expires_at]);
    await db.query("UPDATE ai_summary_steps SET state='running',job_id=$3 WHERE workflow_id=$1 AND key=$2",[id,step.key,child.id]);row.state='running';row.job_id=child.id;calls++;slots--;

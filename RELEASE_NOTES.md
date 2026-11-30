@@ -2,6 +2,14 @@
 
 Before uploading a pilot build, open the launch update on a returning test account and the agreement on a fresh test account. Check both in Light and Dark appearance: each enabled primary button must have a white label on the brand-red fill, including the confirmation label while accepting. Record the results as `launchCTALightModePassed` and `launchCTADarkModePassed` in the release evidence. A previously dismissed update screen does not count as a check.
 
+## TestFlight 1.0993 (258)
+
+- Practitioner summaries group history by condition. Tap source links to open the original records.
+- Practitioner PDFs let you exclude sensitive details before sharing. This option is on by default.
+- This build requests faster processing for the largest draft and source audit when enabled on the pilot service. The existing source checks still run.
+
+Please regenerate a practitioner summary, compare a few dates and treatment decisions with their original records, and try both settings of the sensitive-details toggle in the PDF preview.
+
 ## Local V1 trial — build 242
 
 - Apply the accepted founder feedback behind the `founder-v1` practitioner-summary request flag; older clients retain their existing generation rules.
