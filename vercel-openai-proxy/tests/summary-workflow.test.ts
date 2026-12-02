@@ -231,6 +231,40 @@ test('durability, ownership, receipts, cancellation, expiry and uncertain calls 
   assert.deepEqual(JSON.parse(published.output).points.map((item:Point)=>item.text),[audited.text]);
   await acknowledgeSummary(owner,publicationFallback.id,digest(published.output));
 
+  // A rejected synthesis has a queued dependent. Preserve accepted work and
+  // repair just its oversized snapshot, both automatically and on explicit Retry.
+  for(const parked of [false,true]){
+   const request=citationInput(),audit=await prepareAudit(request);
+   await claim(audit);
+   await settle(audit,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[audited]}));
+   const [synthesis]=await advanceSummary(request.id);
+   await claim(synthesis);
+   const snapshot=Array.from({length:13},(_,i)=>({...audited,text:`Mobility — observation ${i+1}`}));
+   await settle(synthesis,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:snapshot}));
+   if(parked){
+    await transaction(async db=>{
+     const {rows:[w]}=await db.query('SELECT execution_policy FROM ai_summary_workflows WHERE id=$1',[request.id]);
+     await db.query("SELECT set_config('collectivecare.summary_execution_policy',$1,true)",[w.execution_policy]);
+     await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='invalid_summary_output' WHERE id=$1",[request.id]);
+    });
+    const status=await summaryStatus(owner,request.id);
+    assert.equal((await resumeSummary(owner,request.id,status.revision)).state,'queued');
+   }else{await advanceSummary(request.id);}
+   const status=await summaryStatus(owner,request.id);
+   assert.equal(status.completed,3);
+   const [repair]=await advanceSummary(request.id);
+   const payload=(await claim(repair))?.payload;
+   assert.equal((payload?.response_format as any)?.json_schema.name,'practitioner_snapshot_repair');
+   await settle(repair,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({
+    snapshot:[{text:audited.text,conditionGroup:'Mobility',primary:0}],
+    placements:Object.fromEntries(snapshot.map((_,i)=>[i,'snapshot:0']))
+   }));
+   const [final]=await advanceSummary(request.id);
+   assert.ok(final);
+   assert.equal((await summaryStatus(owner,request.id)).completed,4);
+   await cancelSummary(owner,request.id);
+  }
+
   const futurePublication=citationInput(),futureAudit=await prepareAudit(futurePublication);
   await claim(futureAudit);
   await settle(futureAudit,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[audited]}));
@@ -878,6 +912,14 @@ test('targeted final repair restores audited history and validates the merged re
  const points=applySnapshotRepair(JSON.stringify(edit),repair,p,step,output);
  assert.equal(points.length,3);
  assert.equal(points[0].conditionGroup,'Hand function');
+ // Distinct items can share a citation. Omitting even one loses information.
+ assert.throws(()=>applySnapshotRepair(JSON.stringify({...edit,placements:{...edit.placements,1:'omit'}}),repair,p,step,output));
+ const mixed={...repair,snapshot:[current,{...current,text:'Wrist pain — April typing became difficult',citationIDs:['1001']},
+  {...current,text:'Wrist pain — resolved in March'}, {...current,text:'Wrist review — follow-up planned'}]};
+ const reconciled=applySnapshotRepair(JSON.stringify({...edit,placements:{0:'snapshot:0',1:'snapshot:0',2:'moveToCourse',3:'moveToPlan'}}),mixed,p,step,output);
+ assert.deepEqual(new Set(reconciled[0].citationIDs),new Set(['1001','1002']));
+ assert.ok(reconciled.some(row=>row.heading==='Condition-Specific Summary'&&row.text.includes('resolved in March')));
+ assert.ok(reconciled.some(row=>row.heading==='Care Plan & Interventions'&&row.text.includes('follow-up planned')));
  const punctuation={...edit,snapshot:[{text:'Wrist pain — recurrent; typing limited',primary:0}]};
  assert.equal(applySnapshotRepair(JSON.stringify(punctuation),repair,p,step,output)[0].text,'Wrist pain — recurrent, typing limited');
  assert.deepEqual(points[0].citationIDs,['1002']);

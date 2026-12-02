@@ -250,10 +250,12 @@ export async function resumeSummary(owner:string,id:string,expectedRevision?:num
     &&await publishSavedSynthesis(db,w,p.input,p.plan,terminal,outputs)){
    return {id,state:'completed'};
   }
-  const last=unfinished[0];
-  if(expectedRevision!==undefined&&terminal&&unfinished.length===1&&last.key===terminal.key&&last.state==='running'
+  // The synthesis can fail while its dependent final check is still queued.
+  const last=unfinished.find((row:any)=>row.state==='running');
+  const repairStep=p?.plan.find((step:Step)=>step.key===last?.key);
+  if(expectedRevision!==undefined&&repairStep&&last&&unfinished.every((row:any)=>row===last||row.state==='queued')
     &&last.job_state==='completed'&&!last.output&&w.calls<w.max_calls){
-   const candidate=snapshotRepairCandidate(last.result?.output,p.input,terminal,outputs);
+   const candidate=snapshotRepairCandidate(last.result?.output,p.input,repairStep,outputs);
    if(candidate){
     await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=NULL,output=$3 WHERE workflow_id=$1 AND key=$2",[id,last.key,jsonbPayload(candidate)]);
     await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1",[id]);
@@ -335,7 +337,15 @@ export async function advanceSummary(id:string):Promise<string[]>{return transac
     const step=plan.find(s=>s.key===row.key)!;
     const repaired=repairAuditCoverage(row.result?.output,input,step,outputs);
     if(repaired){outputs[row.key]=repaired;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3,error_code=NULL WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(repaired)]);continue;}
-    failure='invalid_summary_output';if(!row.output){const candidate=editorialRepairCandidate(row.result?.output,input,plan.find(s=>s.key===row.key)!,outputs);if(candidate){
+    failure='invalid_summary_output';
+    if(!row.output && w.calls<w.max_calls){
+     const snapshot=snapshotRepairCandidate(row.result?.output,input,step,outputs);
+     if(snapshot){
+      await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=NULL,output=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(snapshot)]);
+      await wake(db,id);return [];
+     }
+    }
+    if(!row.output){const candidate=editorialRepairCandidate(row.result?.output,input,plan.find(s=>s.key===row.key)!,outputs);if(candidate){
     if(row.attempt>=3){outputs[row.key]=candidate;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(candidate)]);continue;}
     row.output=candidate;editorialRepair=true;await db.query('UPDATE ai_summary_steps SET output=$3 WHERE workflow_id=$1 AND key=$2',[id,row.key,jsonbPayload(candidate)]);}}}
   }else failure=confirmedSummaryProviderFailure(row)?'provider_failed':row.job_state==='uncertain'?'provider_outcome_unknown':row.job_state??'missing_provider_result';
