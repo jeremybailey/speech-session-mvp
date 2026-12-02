@@ -1412,6 +1412,22 @@ private struct StoryTemplateShareView:View {
                                 }.font(StoryDesignTokens.body)
                             case let .paragraph(text):
                                 Text(text).font(StoryDesignTokens.body).textSelection(.enabled)
+                            case let .table(headers, rows) where headers == FounderSummaryPresentation.coordinationHeaders:
+                                ForEach(rows.indices, id: \.self) { index in
+                                    let cells = rows[index]
+                                    if cells.count == headers.count {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(cells[0]).font(StoryDesignTokens.label)
+                                            if cells[1] != "—" { Text(cells[1]).font(StoryDesignTokens.body) }
+                                            if cells[2] != "—" {
+                                                Text(headers[2]).font(StoryDesignTokens.caption).foregroundStyle(.secondary)
+                                                Text(cells[2]).font(StoryDesignTokens.body)
+                                            }
+                                            sourceLinks(for: cells.joined(separator: "\n"), report: report)
+                                            Divider()
+                                        }.textSelection(.enabled)
+                                    }
+                                }
                             case let .table(headers,rows) where headers == FounderSummaryPresentation.conditionHeaders && rows.allSatisfy({ $0.count == headers.count }):
                                 conditionTable(rows, report: report)
                             case let .table(headers,rows):

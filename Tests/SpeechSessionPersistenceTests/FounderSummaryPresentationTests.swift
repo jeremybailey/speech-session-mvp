@@ -73,9 +73,35 @@ final class FounderSummaryPresentationTests: XCTestCase {
         let rows=view.blocks.flatMap { if case let .table(headers,rows)=$0,headers.first=="Practitioner"{return rows};return [] }
         XCTAssertEqual(rows.count,1)
         XCTAssertEqual(rows[0][0],"Alex Smith, PT")
-        XCTAssertTrue(rows[0][1].contains("hip pain"));XCTAssertTrue(rows[0][1].contains("ankle pain"))
+        XCTAssertTrue(rows[0][2].contains("hip pain"));XCTAssertTrue(rows[0][2].contains("ankle pain"))
+        XCTAssertEqual(view.sources[rows[0].joined(separator: "\n")], ["e2","e3"])
         XCTAssertFalse(rows[0][1].contains("12345"))
     }
+    func testCoordinationSeparatesRosterContactsFromReasonAndRetainsEpisodeDates() throws {
+        var summary = fixture()
+        summary.providerContacts = [.init(name: "Alex Smith", role: "PT", organization: "North clinic",
+                                         email: "intake@example.test", phone: "555-0123", address: "17 Example St")]
+        let points = try XCTUnwrap(summary.pointReferences)
+        summary.bulletDates = points.filter { $0.heading == "Care Coordination Summary" }
+            .enumerated().map { index, point in
+                StorySummaryBulletDate(text: point.text, labels: [], temporal: StorySummaryTemporal(
+                    role: "event", start: index == 0 ? "2025-05" : "2026-09", end: nil, approximate: false))
+            }
+        let presentation = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let row = try XCTUnwrap(presentation.blocks.compactMap { block -> [String]? in
+            guard case let .table(headers, rows) = block, headers == FounderSummaryPresentation.coordinationHeaders else { return nil }
+            return rows.first
+        }.first)
+        XCTAssertTrue(row[1].contains("North clinic"))
+        XCTAssertTrue(row[1].contains("intake@example.test"))
+        XCTAssertTrue(row[1].contains("17 Example St"))
+        XCTAssertFalse(row[2].contains("North clinic"))
+        XCTAssertTrue(row[2].contains("hip pain"))
+        XCTAssertTrue(row[2].contains("ankle pain"))
+        XCTAssertTrue(row[2].contains("2025"))
+        XCTAssertTrue(row[2].contains("2026"))
+    }
+
     func testLegacyProseAndTablesAreRetained() {
         let summary = StorySharedSummary(templateID: "practitioner-v1", text: "## Comprehensive Health History\n\nA historical account preserved as prose.\n\n| Year | Event |\n| --- | --- |\n| 2020 | Documented milestone |", evidence: [])
         let original = StorySummaryDocument.practitionerPresentation(summary.text, hasAbnormalLabs: false, bulletDates: [], providerContacts: [], patientName: nil)
@@ -281,7 +307,7 @@ final class FounderSummaryPresentationTests: XCTestCase {
         let text = try XCTUnwrap(pdf.string)
         for number in 1...24 { XCTAssertTrue(text.contains("Episode \(number)"), "Missing episode \(number)") }
         let pages = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }
-        let coordinationPages = pages.filter { $0.contains("Practice, contact & care") }
+        let coordinationPages = pages.filter { $0.contains("Practice & contact") }
         XCTAssertGreaterThanOrEqual(coordinationPages.count, 2)
         XCTAssertTrue(coordinationPages[0].contains("Care Coordination Summary"))
         XCTAssertTrue(pages[0].contains("Care Coordination Summary"))

@@ -16,7 +16,7 @@ public enum StorySummaryPDF {
         static let spacing: CGFloat = 4
         static let sectionGap = spacing * 2
         static let paragraphGap: CGFloat = 7
-        static let tableGap = spacing * 3
+        static let tableGap = spacing * 2
         static let cellInset: CGFloat = 6
         static let cellTextSize: CGFloat = 10
         static let dateTextSize: CGFloat = 7.5
@@ -25,7 +25,8 @@ public enum StorySummaryPDF {
         static func columns(_ headers: [String], labTrends: Bool = false) -> [CGFloat] {
             let spans: [CGFloat]
             switch headers.count {
-            case 2: spans = [2, 10]
+            case 2: spans = headers == ["", ""] ? [3, 9] : [2, 10]
+            case 3 where headers == FounderSummaryPresentation.coordinationHeaders: spans = [3, 4.5, 4.5]
             case 3: spans = headers == FounderSummaryPresentation.conditionHeaders ? [2, 7, 3] : [3, 7, 2]
             case 4: spans = labTrends ? [3, 3, 4, 2] : [2, 5, 3, 2]
             default: return headers.map { _ in width / CGFloat(headers.count) }
@@ -103,6 +104,7 @@ public enum StorySummaryPDF {
             }
             snapshotTop = nil; snapshotBottom = nil
         }
+        var section = ""
         func newPage() throws {
             if pageNumber>0 {finishSnapshotRail();context.endPDFPage()}
             guard pageNumber<100 else {throw StoryEditError.invalidMutation}
@@ -116,7 +118,7 @@ public enum StorySummaryPDF {
             context.textPosition=CGPoint(x:Layout.right-CGFloat(CTLineGetTypographicBounds(number,nil,nil,nil)),y:30)
             CTLineDraw(number,context)
             if pageNumber > 1 {
-                let runningTitle=[title,patientName?.isEmpty == false ? patientName:nil].compactMap{$0}.joined(separator:"  ·  ")
+                let runningTitle=[title, patientName?.isEmpty == false ? patientName:nil, section.isEmpty ? nil : section].compactMap{$0}.joined(separator:"  ·  ")
                 let line=CTLineCreateWithAttributedString(attributed(runningTitle,size:9,color:secondary))
                 let clipped=CTLineCreateTruncatedLine(line,Double(Layout.width),.end,CTLineCreateWithAttributedString(attributed("…",size:9,color:secondary))) ?? line
                 context.textPosition=CGPoint(x:Layout.margin,y:749);CTLineDraw(clipped,context)
@@ -182,7 +184,7 @@ public enum StorySummaryPDF {
         }
         let cellPadding = Layout.cellInset * 2
         func tableHeader(_ headers: [String], widths: [CGFloat]) -> (values: [NSAttributedString], height: CGFloat) {
-            guard !(headers.count == 3 && headers.last == "Date") else { return ([], 0) }
+            guard headers.contains(where: { !$0.isEmpty }), !(headers.count == 3 && headers.last == "Date") else { return ([], 0) }
             let values = headers.map { attributed($0, size: Layout.cellTextSize, bold: true) }
             let contentHeight = zip(values, widths).map { height($0, width: $1 - cellPadding) }.max() ?? 0
             return (values, contentHeight + cellPadding)
@@ -275,7 +277,7 @@ public enum StorySummaryPDF {
                     if pending {try newPage();header()}
                 }
             }
-            y -= Layout.tableGap
+            y -= snapshotActive ? Layout.spacing : Layout.tableGap
         }
         try newPage()
         try paragraph("COLLECTIVE CARE",size:9,bold:true,color:accent,keepNext:90)
@@ -334,8 +336,8 @@ public enum StorySummaryPDF {
             return numbers.isEmpty ? "" : " [" + numbers.sorted().map(String.init).joined(separator: ", ") + "]"
         }
 
-        var section=""
         var renderedRows=Set<Int>()
+        var showedCareTeamLegend = false
         for (index,block) in blocks.enumerated() {
             if renderedRows.contains(index) {continue}
             switch block {
@@ -346,6 +348,27 @@ public enum StorySummaryPDF {
                 if level == 2, value == "Labs & Investigations" {following=max(following,90)}
                 let snapshotGroup = level > 2 && section == "Clinical Snapshot"
                 try paragraph(value,size:level==2 ? 13:11,bold:true,color:snapshotGroup ? ink : accent,keepNext:following,highlighted:snapshotGroup,band:snapshotGroup)
+                if snapshotGroup, summary?.practitionerPolicy == "founder-v1" {
+                    var rows: [[String]] = []
+                    var rowDates: [String?] = []
+                    var previousTopic = ""
+                    for next in blocks.indices.dropFirst(index + 1) {
+                        guard case let .bullet(point) = blocks[next] else { break }
+                        let fields = StorySummaryDocument.topicAndNote(point)
+                        rows.append([fields.topic == previousTopic ? "" : fields.topic, fields.note + snapshotCitation(point)])
+                        previousTopic = fields.topic
+                        let date = displayDates.first(where: { $0.text == point })?.displayLabel()
+                        rowDates.append(date == "History" || date == "—" ? nil : date)
+                        renderedRows.insert(next)
+                    }
+                    if rows.allSatisfy({ $0[0].isEmpty }) {
+                        for (index, row) in rows.enumerated() {
+                            try paragraph(row[1], dateTag: rowDates[index], highlighted: true)
+                        }
+                    } else {
+                        try table(headers: ["", ""], rows: rows, rowDates: rowDates)
+                    }
+                }
                 if level == 2 { snapshotActive = value == "Clinical Snapshot" }
                 if level == 2, value != "Labs & Investigations" {
                     var rows:[[String]]=[]
@@ -385,12 +408,18 @@ public enum StorySummaryPDF {
                 let citation = section == "Clinical Snapshot" ? snapshotCitation(value) : ""
                 try paragraph(value + citation, bullet: true, dateTag: date, highlighted: section == "Clinical Snapshot")
             case let .paragraph(value):try paragraph(value, highlighted: section == "Clinical Snapshot")
-            case let .table(headers,rows):try table(headers:headers,rows:rows)
+            case let .table(headers,rows):
+                if headers == FounderSummaryPresentation.conditionHeaders, !showedCareTeamLegend {
+                    try paragraph(FounderSummaryPresentation.careTeamLegend, size: 9, color: secondary, keepNext: 42)
+                    showedCareTeamLegend = true
+                }
+                try table(headers:headers,rows:rows)
             }
         }
         finishSnapshotRail()
         snapshotActive = false
         if !recordTitles.isEmpty {
+            section = "Clinical Snapshot sources"
             try paragraph("Clinical Snapshot sources", size: 11, bold: true, color: accent, keepNext: 22)
             for (index, title) in recordTitles.enumerated() {
                 try paragraph("[\(index + 1)] " + title, size: 9, color: secondary)

@@ -3,6 +3,8 @@ import Foundation
 /// Read-only organization for the founder V1 handoff. Original statements and
 /// citations are retained; this layer never invents a diagnosis, date or status.
 public struct FounderSummaryPresentation: Sendable {
+    public static let coordinationHeaders = ["Practitioner", "Practice & contact", "Reason for care"]
+    public static let careTeamLegend = "A dash in Care team means the records do not link a practitioner or service to that item."
     public static let conditionHeaders = ["When", "Detail", "Care team"]
 
     public let blocks: [StorySummaryBlock]
@@ -190,31 +192,52 @@ public struct FounderSummaryPresentation: Sendable {
             }
         }
         snapshotSources = sourceMap
-        var providers: [Row] = []
+        struct Provider {
+            var title: String
+            var contact: [String] = []
+            var reasons: [String] = []
+            var citations = Set<String>()
+        }
+        var providers: [Provider] = []
         var providerIndices: [String: Int] = [:]
         for row in unique(sections["Care Coordination Summary"] ?? []) {
             let fields = StorySummaryDocument.topicAndNote(row.text)
-            let name = fields.topic.components(separatedBy:",").first!.lowercased().replacingOccurrences(of:#"^(?:dr\.?|mr\.?|ms\.?|mrs\.?)\s+"#,with:"",options:.regularExpression).trimmingCharacters(in:.whitespaces)
-            if let index = providerIndices[name] {
-                let previous = StorySummaryDocument.topicAndNote(providers[index].text)
-                let title = previous.topic.count >= fields.topic.count ? previous.topic : fields.topic
-                let notes = previous.note == fields.note ? [previous.note] : [previous.note, fields.note]
-                providers[index].text = title + " — " + notes.joined(separator:"; ")
-                providers[index].citations = Array(Set(providers[index].citations + row.citations)).sorted()
-                if providers[index].date != row.date { providers[index].date = [providers[index].date,row.date].filter{$0 != "History"}.joined(separator:"; ") }
-            } else { providerIndices[name] = providers.count; providers.append(row) }
+            let name = Self.careTeamKey(fields.topic.components(separatedBy: ",").first ?? fields.topic)
+            let index = providerIndices[name] ?? providers.count
+            if index == providers.count {
+                providerIndices[name] = index
+                providers.append(Provider(title: fields.topic))
+            }
+            if fields.topic.count > providers[index].title.count { providers[index].title = fields.topic }
+            let contacts = (summary.providerContacts ?? []).filter { Self.careTeamKey($0.name) == name }
+            let organization = contacts.count == 1 ? contacts[0].organization : ""
+            var reason: [String] = []
+            for part in fields.note.components(separatedBy: ";").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !part.isEmpty {
+                let contact = (!organization.isEmpty && organization.caseInsensitiveCompare(part) == .orderedSame)
+                    || part.range(of: #"(?i)^(?:phone|email|address|fax|practice|clinic|website):|^https?://|^[^\s@]+@[^\s@]+$"#, options: .regularExpression) != nil
+                if contact {
+                    if !providers[index].contact.contains(part) { providers[index].contact.append(part) }
+                } else { reason.append(part) }
+            }
+            var episode = reason.joined(separator: "; ")
+            if !row.date.isEmpty, row.date != "History", row.date != "—", !episode.contains(row.date) {
+                episode += episode.isEmpty ? row.date : " (" + row.date + ")"
+            }
+            if !episode.isEmpty, !providers[index].reasons.contains(episode) { providers[index].reasons.append(episode) }
+            providers[index].citations.formUnion(row.citations)
         }
         if !providers.isEmpty {
             result.append(.heading("Care Coordination Summary", level: 2))
-            let rows = providers.map { row -> [String] in
-                remember(row)
-                let fields = StorySummaryDocument.topicAndNote(row.text)
-                return [fields.topic, fields.note, row.date == "History" ? "—" : row.date]
+            let rows = providers.map { provider -> [String] in
+                let cells = [provider.title, provider.contact.isEmpty ? "—" : provider.contact.joined(separator: "\n"),
+                             provider.reasons.isEmpty ? "—" : provider.reasons.joined(separator: "\n")]
+                sourceMap[cells.joined(separator: "\n")] = provider.citations.sorted()
+                return cells
             }
-            result.append(.table(headers: ["Practitioner", "Practice, contact & care", "When"], rows: rows))
+            result.append(.table(headers: Self.coordinationHeaders, rows: rows))
         }
         let providerNames = (summary.providerContacts ?? []).map(\.name) + providers.map {
-            StorySummaryDocument.topicAndNote($0.text).topic.components(separatedBy: ",").first ?? ""
+            $0.title.components(separatedBy: ",").first ?? ""
         }
         let evidenceByID = Dictionary(summary.evidence.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
         let history = unique((sections["Comprehensive Health History"] ?? []) + (sections["Condition-Specific Summary"] ?? []))
