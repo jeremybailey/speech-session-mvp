@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { outputTokenLimit, reservedOutputTokenLimit } from '../api/_lib/output-policy';
 import { reservation } from '../api/_lib/pricing';
-import { requestHash } from '../api/_lib/ledger';
+import { requestHash, validatePayload } from '../api/_lib/ledger';
 import { modelIdentity } from '../api/_lib/model-policy';
 
 test('larger extraction output is reserved; old queued jobs retain their original bound', () => {
@@ -40,4 +40,17 @@ test('structured summary output is budgeted and existing reservations stay pinne
  assert.equal(reservedOutputTokenLimit('gpt-6-luna','whole-history-overview',reservation('gpt-6-luna',16000)),16000);
  assert.equal(reservedOutputTokenLimit('gpt-6-luna','whole-history-overview',reservation('gpt-6-luna',6000)),6000);
  assert.equal(outputTokenLimit('gpt-4o-mini','whole-history-overview'),6000);
+});
+
+test('practitioner cutoff recovery reserves the larger output for its own child request',()=>{
+ const model='gpt-6-luna',stage='whole-history-overview';
+ const payload={stage,instructions:'Synthetic',input:'Synthetic',response_format:{type:'json_object'}};
+ const recovery={...payload,summaryOutputRecovery:true as const};
+ assert.equal(outputTokenLimit(model,stage),16_000);
+ assert.equal(outputTokenLimit(model,stage,true),32_000);
+ assert.equal(reservedOutputTokenLimit(model,stage,reservation(model,32_000),undefined,true),32_000);
+ assert.equal(reservedOutputTokenLimit(model,stage,reservation(model,16_000),undefined,true),16_000);
+ assert.equal(reservedOutputTokenLimit(model,stage,reservation(model,32_000)),16_000);
+ assert.notEqual(requestHash('owner',payload,model),requestHash('owner',recovery,model));
+ assert.equal(validatePayload(recovery).summaryOutputRecovery,undefined);
 });

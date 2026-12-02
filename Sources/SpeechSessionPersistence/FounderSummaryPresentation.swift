@@ -2,26 +2,49 @@ import Foundation
 
 /// Read-only organization for the founder V1 handoff. Original statements and
 /// citations are retained; this layer never invents a diagnosis, date or status.
-public struct FounderSummaryPresentation {
+public struct FounderSummaryPresentation: Sendable {
+    public static let conditionHeaders = ["When", "Detail", "Care team"]
+
     public let blocks: [StorySummaryBlock]
     public let dates: [StorySummaryBulletDate]
+    public private(set) var snapshotSources: [String: [String]] = [:]
     public let sources: [String: [String]]
 
     public init(summary: StorySharedSummary, hasAbnormalLabs: Bool, patientName: String?) {
         let isFounder = summary.practitionerPolicy == "founder-v1"
-        // Merge repeated topics only when their structured clinical metadata agrees.
-        // This also keeps semicolon fragments of one point compact without mixing states.
-        func mergeIdentity(_ text: String) -> Set<[String?]> {
-            let parts = StorySummaryDocument.splitShareItems(.bullet(text))
-            let refs = (summary.pointReferences ?? []).filter { ref in
-                StorySummaryDocument.splitShareItems(.bullet(StorySummaryDocument.shareShorthand(ref.text))).contains { parts.contains($0) }
+        let references = summary.pointReferences ?? []
+        var partIndex: [String: [Int]] = [:]
+        var providerNotes: [(index: Int, note: String)] = []
+        func bulletParts(_ text: String) -> [String] {
+            StorySummaryDocument.splitShareItems(.bullet(text)).compactMap {
+                if case let .bullet(value) = $0 { return value }
+                return nil
             }
-            return Set(refs.map { [$0.heading, $0.conditionGroup?.lowercased(), $0.careStatus, $0.timeLabel] })
+        }
+        for (index, reference) in references.enumerated() {
+            for part in bulletParts(StorySummaryDocument.shareShorthand(reference.text)) {
+                partIndex[part, default: []].append(index)
+                if reference.heading == "Care Coordination Summary" {
+                    let note = StorySummaryDocument.topicAndNote(part).note
+                    if note.count > 8 { providerNotes.append((index, note)) }
+                }
+            }
+        }
+        func matchingReferences(_ text: String, section: String? = nil) -> [StorySummaryPointReference] {
+            var indices = Set(bulletParts(text).flatMap { partIndex[$0] ?? [] })
+            if section == "Care Coordination Summary" {
+                for item in providerNotes where text.contains(item.note) { indices.insert(item.index) }
+            }
+            return indices.sorted().map { references[$0] }.filter { section == nil || $0.heading == section }
+        }
+        // Merge semicolon fragments only when their clinical metadata agrees.
+        func mergeIdentity(_ text: String) -> Set<[String?]> {
+            Set(matchingReferences(text).map { [$0.heading, $0.conditionGroup?.lowercased(), $0.careStatus, $0.timeLabel] })
         }
         let original = StorySummaryDocument.practitionerPresentation(summary.text, hasAbnormalLabs: hasAbnormalLabs, bulletDates: summary.bulletDates ?? [], providerContacts: summary.providerContacts ?? [], patientName: patientName, canMergeAdjacentPoints: { first, second in
             guard isFounder else { return true }
             let identity = mergeIdentity(first)
-            return identity.count == 1 && identity == mergeIdentity(second)
+            return identity.count == 1 && identity.first?.first != "Clinical Snapshot" && identity == mergeIdentity(second)
         })
         // Preserve legacy prose/tables wholesale until regenerated into the structured
         // contract. A presentation upgrade must never silently discard saved content.
@@ -35,20 +58,17 @@ public struct FounderSummaryPresentation {
             for block in original.blocks {
                 if case let .heading(title, 2) = block { section = title }
                 guard case let .bullet(text) = block else { continue }
-                let parts = StorySummaryDocument.splitShareItems(.bullet(text))
-                let refs = (summary.pointReferences ?? []).filter { ref in
-                    guard ref.heading == section else { return false }
-                    return StorySummaryDocument.splitShareItems(.bullet(StorySummaryDocument.shareShorthand(ref.text))).contains { block in
-                        if parts.contains(block) { return true }
-                        guard section == "Care Coordination Summary", case let .bullet(value) = block else { return false }
-                        let note = StorySummaryDocument.topicAndNote(value).note
-                        return note.count > 8 && text.contains(note)
-                    }
-                }
+                let refs = matchingReferences(text, section: section)
                 links[text] = Array(Set((links[text] ?? []) + refs.flatMap(\.citationIDs).filter { allowed.contains($0) })).sorted()
             }
             sources = links
             return
+        }
+        struct PointContext: Hashable {
+            var date: String
+            var sortDate: String?
+            var status: String
+            var sensitive: Bool
         }
         struct Row {
             var text: String
@@ -57,28 +77,33 @@ public struct FounderSummaryPresentation {
             var sortDate: String?
             var status: String
             var citations: [String]
+
+            var context: PointContext {
+                PointContext(date: date, sortDate: sortDate, status: status, sensitive: StorySummarySharing.isSensitive(group + " " + text))
+            }
+        }
+        struct PointIdentity: Hashable {
+            var group: String
+            var text: String
+            var context: PointContext
+        }
+        func wordingKey(_ text: String) -> String {
+            text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                .trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
         }
         var sections: [String: [Row]] = [:]
         var section = ""
         let allowed = Set(summary.evidence.map(\.id))
+        let datesByText = Dictionary(original.dates.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
         for block in original.blocks {
             if case let .heading(title, level) = block, level == 2 { section = title; continue }
             guard section != "Appointment Preparation Brief", case let .bullet(text) = block else { continue }
-            let parts = Set(StorySummaryDocument.splitShareItems(.bullet(text)).compactMap { if case let .bullet(value) = $0 { return value }; return nil })
-            let refs = (summary.pointReferences ?? []).filter { ref in
-                guard ref.heading == section else { return false }
-                return StorySummaryDocument.splitShareItems(.bullet(StorySummaryDocument.shareShorthand(ref.text))).contains { block in
-                    guard case let .bullet(value) = block else { return false }
-                    if parts.contains(value) { return true }
-                    // Provider enrichment adds contact fields to an otherwise unchanged note.
-                    let note = StorySummaryDocument.topicAndNote(value).note
-                    return section == "Care Coordination Summary" && note.count > 8 && text.contains(note)
-                }
-            }
+            let refs = matchingReferences(text, section: section)
             let fields = StorySummaryDocument.topicAndNote(text)
             let groups = Set(refs.compactMap(\.conditionGroup).filter { !$0.isEmpty })
-            let group = groups.count == 1 ? groups.first! : (fields.topic.isEmpty ? "Other recorded history" : fields.topic)
-            let metadata = original.dates.first { $0.text == text }
+            let suppliedGroup = groups.count == 1 ? groups.first! : (fields.topic.isEmpty ? "Other recorded history" : fields.topic)
+            let group = Self.handoffGroup(suppliedGroup, topic: fields.topic, section: section)
+            let metadata = datesByText[text]
             let period = refs.compactMap(\.timeLabel).first
             let when = Self.when(text: text, metadata: metadata, period: period)
             let statuses = Set(refs.compactMap(\.careStatus))
@@ -103,9 +128,9 @@ public struct FounderSummaryPresentation {
             displayDates.append(date)
         }
         func unique(_ rows: [Row]) -> [Row] {
-            var output: [Row] = [], indices: [String: Int] = [:]
+            var output: [Row] = [], indices: [PointIdentity: Int] = [:]
             for row in rows {
-                let key = row.text.lowercased() + "|" + row.date
+                let key = PointIdentity(group: wordingKey(row.group), text: wordingKey(row.text), context: row.context)
                 if let index = indices[key] { output[index].citations = Array(Set(output[index].citations + row.citations)).sorted() }
                 else { indices[key] = output.count; output.append(row) }
             }
@@ -115,28 +140,56 @@ public struct FounderSummaryPresentation {
         for section in ["Clinical Snapshot","Comprehensive Health History","Condition-Specific Summary","Care Plan & Interventions"] {
             for row in sections[section] ?? [] where groupOrder[row.group.lowercased()] == nil { groupOrder[row.group.lowercased()] = groupOrder.count }
         }
-        func groups(_ rows: [Row]) -> [(String, [Row])] {
+        func groups(_ rows: [Row], useReportOrder: Bool = true) -> [(String, [Row])] {
             var output: [(String, [Row])] = [], indices: [String: Int] = [:]
             for row in rows {
                 let key = row.group.lowercased()
                 if let index = indices[key] { output[index].1.append(row) }
                 else { indices[key] = output.count; output.append((row.group, [row])) }
             }
-            return output.sorted { (groupOrder[$0.0.lowercased()] ?? Int.max) < (groupOrder[$1.0.lowercased()] ?? Int.max) }
+            guard useReportOrder else { return output }
+            return output.enumerated().sorted {
+                let first = groupOrder[$0.element.0.lowercased()] ?? Int.max
+                let second = groupOrder[$1.element.0.lowercased()] ?? Int.max
+                return first == second ? $0.offset < $1.offset : first < second
+            }.map(\.element)
         }
         let snapshot = unique(sections["Clinical Snapshot"] ?? [])
         if !snapshot.isEmpty {
-            result.append(.heading("Clinical Snapshot", level: 2))
-            for (group, rows) in groups(snapshot) {
-                result.append(.heading(group, level: 3))
-                for row in rows {
-                    var shown = row
-                    let fields = StorySummaryDocument.topicAndNote(row.text)
-                    if fields.topic.caseInsensitiveCompare(group) == .orderedSame { shown.text = fields.note }
-                    result.append(.bullet(shown.text)); remember(shown)
+            struct Topic: Hashable {
+                var parent: String
+                var name: String
+            }
+            let entries = snapshot.map { row in
+                let fields = StorySummaryDocument.topicAndNote(row.text)
+                let parent = row.group.components(separatedBy: " — ").first ?? row.group
+                return (row: row, topic: Topic(parent: wordingKey(parent), name: wordingKey(fields.topic)), parent: parent)
+            }
+            var groupsByTopic: [Topic: Set<String>] = [:]
+            for entry in entries where !entry.topic.name.isEmpty {
+                groupsByTopic[entry.topic, default: []].insert(wordingKey(entry.row.group))
+            }
+
+            var points: [Row] = []
+            for entry in entries {
+                var row = entry.row
+                let fields = StorySummaryDocument.topicAndNote(row.text)
+                if (groupsByTopic[entry.topic]?.count ?? 0) > 1, !StorySummarySharing.isSensitive(row.group) {
+                    row.group = entry.parent
                 }
+                if !fields.topic.isEmpty, wordingKey(fields.topic) == wordingKey(row.group) {
+                    row.text = fields.note
+                }
+                points.append(row)
+            }
+            let compact = unique(points)
+            result.append(.heading("Clinical Snapshot", level: 2))
+            for (group, rows) in groups(compact, useReportOrder: false) {
+                result.append(.heading(group, level: 3))
+                for row in rows { result.append(.bullet(row.text)); remember(row) }
             }
         }
+        snapshotSources = sourceMap
         var providers: [Row] = []
         var providerIndices: [String: Int] = [:]
         for row in unique(sections["Care Coordination Summary"] ?? []) {
@@ -160,6 +213,10 @@ public struct FounderSummaryPresentation {
             }
             result.append(.table(headers: ["Practitioner", "Practice, contact & care", "When"], rows: rows))
         }
+        let providerNames = (summary.providerContacts ?? []).map(\.name) + providers.map {
+            StorySummaryDocument.topicAndNote($0.text).topic.components(separatedBy: ",").first ?? ""
+        }
+        let evidenceByID = Dictionary(summary.evidence.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
         let history = unique((sections["Comprehensive Health History"] ?? []) + (sections["Condition-Specific Summary"] ?? []))
         if !history.isEmpty {
             result.append(.heading("Condition-Specific Summary", level: 2))
@@ -169,7 +226,12 @@ public struct FounderSummaryPresentation {
                     if a.element.sortDate != b.element.sortDate { return (a.element.sortDate ?? "") < (b.element.sortDate ?? "") }
                     return a.offset < b.offset
                 }.map(\.element)
-                result.append(.table(headers: ["When", "Detail"], rows: ordered.map { row in remember(row); return [row.date, row.text] }))
+                result.append(.table(headers: Self.conditionHeaders, rows: ordered.map { row in
+                    remember(row)
+                    let careTeam = Self.careTeam(for: row.text, knownNames: providerNames, patientName: patientName ?? summary.patientName,
+                                                 citedEvidence: row.citations.compactMap { evidenceByID[$0] })
+                    return [row.date, row.text, careTeam.isEmpty ? "—" : careTeam.joined(separator: "\n")]
+                }))
             }
         }
         let care = unique(sections["Care Plan & Interventions"] ?? [])
@@ -197,10 +259,77 @@ public struct FounderSummaryPresentation {
         blocks = result; dates = displayDates; sources = sourceMap
     }
 
+    private static func careTeam(for item: String, knownNames: [String], patientName: String?, citedEvidence: [String]) -> [String] {
+        let topic = StorySummaryDocument.topicAndNote(item).topic
+        let anchors = Set([item, topic].map(careTeamKey).filter { !$0.isEmpty })
+        let explicitNames = citedEvidence.flatMap { source in
+            source.components(separatedBy: "\n\n").flatMap { passage -> [String] in
+                let lines = passage.split(separator: "\n")
+                // Citations can point to several facts in one saved record. Match
+                // the fact's title before reading its structured attribution.
+                guard let title = lines.first, anchors.contains(careTeamKey(String(title))),
+                      lines.contains(where: { $0.hasPrefix("Category: ") }) else { return [] }
+                return lines.compactMap { line in
+                    let linkedPrefix = "Patient-linked care provider: "
+                    if line.hasPrefix(linkedPrefix) {
+                        return String(line.dropFirst(linkedPrefix.count)).components(separatedBy: " — ").first
+                    }
+                    let evidencePrefix = "Clinical evidence: "
+                    guard line.hasPrefix(evidencePrefix),
+                          let fields = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(evidencePrefix.count).utf8)) as? [String: Any] else { return nil }
+                    return fields["practitioner"] as? String
+                }
+            }
+        }
+        let itemKey = " " + careTeamKey(item) + " "
+        var seen: Set<String> = ["unknown", "not documented", "not specified", "unspecified"]
+        if let patientName { seen.insert(careTeamKey(patientName)) }
+        return (explicitNames + knownNames.filter {
+            let key = careTeamKey($0)
+            return key.contains(" ") && itemKey.contains(" " + key + " ")
+        }).compactMap { name in
+            let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = careTeamKey(cleaned)
+            guard !key.isEmpty, seen.insert(key).inserted else { return nil }
+            return cleaned
+        }
+    }
+
+    private static func careTeamKey(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .replacingOccurrences(of: #"^(?:dr\.?|mr\.?|ms\.?|mrs\.?)\s+"#, with: "", options: .regularExpression)
+            .split { !$0.isLetter && !$0.isNumber }
+            .joined(separator: " ")
+    }
+
     private static func cleanProviderText(_ text: String) -> String {
         text.replacingOccurrences(of: #"(?i)(?:[;,]\s*)?\b(?:licen[cs]e|registration|reg\.)(?:\s*(?:number|no\.?|#))?\s*[:#]?\s*[A-Z]*[- ]?\d[\w-]*"#, with: "", options:.regularExpression)
             .replacingOccurrences(of:#"(?i)(?:;\s*)?(?:now a colleague|declined because of (?:the )?colleague relationship|\w+ practice since \d{4}[^;]*|at (?:this |the )?location [^;]*)"#,with:"",options:.regularExpression)
             .trimmingCharacters(in:.whitespacesAndNewlines)
+    }
+
+    private static func handoffGroup(_ supplied: String, topic: String, section: String) -> String {
+        guard ["Clinical Snapshot", "Comprehensive Health History", "Condition-Specific Summary"].contains(section),
+              !StorySummarySharing.isSensitive(supplied) else { return supplied }
+        let parts = supplied.components(separatedBy: " — ")
+        let parent = parts[0].trimmingCharacters(in: .whitespaces)
+        let name = parent.lowercased()
+        let qualifier = parts.count == 2 ? parts[1].lowercased() : ""
+        let repeatedPhase = ["current", "later", "recent"].contains { qualifier == $0 + " " + name }
+        let priorBirth = ["prior pregnancy", "previous pregnancy", "prior pregnancy/postpartum", "prior pregnancy and birth"]
+        if parts.count == 1 && priorBirth.contains(name) || name == "pregnancy" && qualifier == "prior birth" {
+            return "Prior pregnancy, birth & postpartum"
+        }
+        if name == "pregnancy" && (parts.count == 1 || repeatedPhase || ["urinary symptoms", "fetal movement", "pelvic pain"].contains(qualifier)) {
+            if section == "Clinical Snapshot" && ["function and strain", "current pressures", "family support", "rest priority"].contains(topic.lowercased()) {
+                return "Wellbeing & support"
+            }
+            return "Pregnancy & birth"
+        }
+        // Only collapse a redundant time label that repeats its own parent.
+        // Named episodes, dated courses and qualifiers such as acute/chronic
+        // can carry independent clinical meaning.
+        return repeatedPhase ? parent : supplied
     }
 
     public static func when(text: String, metadata: StorySummaryBulletDate?, period: String?) -> (label: String, sort: String?) {

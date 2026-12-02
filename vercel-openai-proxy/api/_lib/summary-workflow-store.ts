@@ -5,12 +5,87 @@ import {createHmac} from 'node:crypto';
 import {database,transaction,submitWithinTransaction,jsonbPayload} from './ledger';
 import {runJob} from './worker';
 import {mayReplaceUnconfirmedStep} from './summary-retry-policy';
+import {summaryOutputRecoveryLimit} from './output-policy';
 import {jobQueue} from './queue';
-import {canonical,digest,validateSummaryInput,admissionSummaryPlan,summaryPayload,validatePoints,repairAuditCoverage,auditCoverageReferenceFailure,auditSourceCoverageFailure,editorialRepairCandidate,applyEditorialRepair,summaryResult,SummaryInput,Step,Point,confirmedSummaryProviderFailure,confirmedSummaryOutputLimit,isConcisePublicationStep} from './summary-workflow';
+import {canonical,digest,validateSummaryInput,admissionSummaryPlan,summaryPayload,validatePoints,repairAuditCoverage,auditCoverageReferenceFailure,auditSourceCoverageFailure,editorialRepairCandidate,applyEditorialRepair,snapshotRepairCandidate,snapshotRepairPayload,applySnapshotRepair,checkedPractitionerPublication,summaryResult,SummaryInput,Step,Point,confirmedSummaryProviderFailure,confirmedSummaryOutputLimit,isConcisePublicationStep} from './summary-workflow';
 const active=['queued','running','retry_scheduled'];
+const outputRecoveryCode='summary_output_limit_retry';
+
+function canExpandSummaryOutput(row: Parameters<typeof confirmedSummaryOutputLimit>[0] & {
+ error_code?: string; result?: {diagnostics?: {outputTokenLimit?: number}};
+}): boolean {
+ const limit=row.result?.diagnostics?.outputTokenLimit;
+ // Editorial retries share the attempt counter. Only the metered output
+ // limit and recovery marker establish whether this request can grow.
+ return row.error_code!==outputRecoveryCode && confirmedSummaryOutputLimit(row) && typeof limit==='number'
+   && Number.isSafeInteger(limit) && limit>=6_000 && limit<summaryOutputRecoveryLimit;
+}
+
+function incompleteStepDetails(rows: {key:string; result?:{diagnostics?:unknown}}[]) {
+ return rows.map(row=>{
+  const stage=row.key.split(':',1)[0];
+  const diagnostics=row.result?.diagnostics as {providerStatus?:unknown; incompleteReason?:unknown; providerHTTPStatus?:unknown; outputTokenLimit?:unknown}|undefined;
+  const reason=diagnostics?.incompleteReason;
+  const status=diagnostics?.providerStatus;
+  const http=diagnostics?.providerHTTPStatus;
+  const limit=diagnostics?.outputTokenLimit;
+  return {
+   stage:['draft','check','merge','audit','final'].includes(stage)?stage:'other',
+   providerStatus:typeof status==='string'&&['completed','incomplete','failed','cancelled','rejected'].includes(status)?status:'unknown',
+   incompleteReason:reason==='max_output_tokens'||reason==='content_filter'||reason==='other'?reason:undefined,
+   providerHTTPStatus:typeof http==='number'&&Number.isInteger(http)&&http>=400&&http<=599?http:undefined,
+   outputTokenLimit:typeof limit==='number'&&Number.isSafeInteger(limit)&&limit>0&&limit<=64_000?limit:undefined
+  };
+ });
+}
 export const summaryTopic='summary-workflows';
 export function summariesEnabled(kind?:string){return process.env.AI_DURABLE_ENABLED==='true'&&process.env.AI_QUEUE_ENABLED==='true'&&process.env.AI_SUMMARY_WORKFLOWS_ENABLED==='true'&&(!kind||(process.env.AI_SUMMARY_WORKFLOW_KINDS??'practitioner').split(',').includes(kind));}
 async function wake(db:any,id:string,seconds=0){await db.query(`INSERT INTO ai_summary_outbox(workflow_id,available_at) VALUES($1,now()+$2*interval '1 second') ON CONFLICT(workflow_id) DO UPDATE SET available_at=EXCLUDED.available_at,lease_until=NULL,fence=ai_summary_outbox.fence+1`,[id,seconds]);}
+function canRetryTransientSummaryStep(row:any):boolean {
+ const confirmedFailure=confirmedSummaryProviderFailure(row)||confirmedSummaryOutputLimit(row);
+ return confirmedFailure ? row.attempt<2 :
+  row.attempt<5&&row.job_state==='incomplete'&&[429,502,503,504].includes(row.result?.diagnostics?.providerHTTPStatus);
+}
+
+// The original workflow cap can run out before every required step gets a turn.
+// An explicit record retry may fund one more call per unfinished step that
+// actually needs one. Keep the saved checks, per-step rules, and billing ledger.
+async function resumeRecordAtLimit(db:any,w:any):Promise<boolean>{
+ if(w.kind!=='record'||w.state!=='needs_attention'||new Date(w.expires_at)<=new Date()||
+    !['workflow_limit','invalid_summary_output','provider_failed','incomplete'].includes(w.error_code))return false;
+ if(w.calls<w.max_calls&&w.error_code!=='workflow_limit')return false;
+ const {rows:[payload]}=await db.query('SELECT input,plan FROM ai_summary_payloads WHERE workflow_id=$1',[w.id]);
+ if(!payload||w.max_calls!==payload.plan.length*2)return false;
+ const {rows}=await db.query(`SELECT s.key,s.state,s.attempt,s.output,j.state job_state,j.provider_id,p.result
+  FROM ai_summary_steps s LEFT JOIN ai_jobs j ON j.id=s.job_id
+  LEFT JOIN ai_payloads p ON p.job_id=j.id AND p.expires_at>now() WHERE s.workflow_id=$1`,[w.id]);
+ const outputs:Record<string,Point[]>=Object.fromEntries(rows.filter((row:any)=>row.state==='completed').map((row:any)=>[row.key,row.output]));
+ let additionalCalls=0;
+ for(const row of rows){
+  if(row.state==='completed')continue;
+  if(row.state==='queued'){additionalCalls++;continue;}
+  if(row.state!=='running')return false;
+  if(['queued','running'].includes(row.job_state))continue;
+  if(row.job_state==='completed'){
+   const step=payload.plan.find((item:Step)=>item.key===row.key);
+   if(!step)return false;
+   try{validatePoints(row.result?.output,payload.input,step,outputs);continue;}catch{
+    if(row.attempt>=(isConcisePublicationStep(payload.input,step)?3:1))return false;
+   }
+  }else if(!canRetryTransientSummaryStep(row))return false;
+  additionalCalls++;
+ }
+ if(!additionalCalls)return false;
+ // Older coordinators could stop mid-admission without persisting the count.
+ const {rows:[{admitted}]}=await db.query('SELECT count(*)::int admitted FROM ai_summary_children WHERE workflow_id=$1',[w.id]);
+ const calls=Math.max(w.calls,admitted);
+ if(calls!==w.max_calls)return false;
+ await db.query(`UPDATE ai_summary_workflows SET state='queued',calls=$2,max_calls=$3,
+  error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1`,[w.id,calls,calls+additionalCalls]);
+ await wake(db,w.id);
+ return true;
+}
+
 export async function submitSummary(owner:string,value:unknown,uploadExpiry?:Date){
  const input=validateSummaryInput(value);if(!summariesEnabled(input.kind))throw Error('summary_disabled');
  const secret=process.env.AI_DEDUPE_SECRET;if(!secret)throw Error('dedupe_secret_unavailable');
@@ -90,6 +165,22 @@ export async function cancelSummary(owner:string,id:string){return transaction(a
  const w=(await db.query('SELECT * FROM ai_summary_workflows WHERE owner=$1 AND id=$2 FOR UPDATE',[owner,id])).rows[0];if(!w)return {id,state:'cancelled'};
  await db.query("UPDATE ai_summary_workflows SET state='cancelled',revision=revision+1 WHERE id=$1",[id]);await purgeSummary(db,id);return {id,state:'cancelled'};
 });}
+async function publishSummary(db:any,id:string,input:SummaryInput,plan:Step[],outputs:Record<string,Point[]>){
+ const result=canonical(summaryResult(input,plan,outputs));
+ await db.query('UPDATE ai_summary_payloads SET result=$2 WHERE workflow_id=$1',[id,result]);
+ await db.query("UPDATE ai_summary_workflows SET state='completed',revision=revision+1,error_code=NULL,retry_at=NULL WHERE id=$1",[id]);
+ await db.query('DELETE FROM ai_summary_outbox WHERE workflow_id=$1',[id]);
+}
+
+async function publishSavedSynthesis(db:any,workflow:{id:string;execution_policy:string},input:SummaryInput,plan:Step[],step:Step,outputs:Record<string,Point[]>) {
+ const points=checkedPractitionerPublication(input,plan,step,outputs);
+ if(!points||!knownSummaryExecutionPolicy(workflow.execution_policy))return false;
+ await db.query("SELECT set_config('collectivecare.summary_execution_policy',$1,true)",[workflow.execution_policy]);
+ await db.query("UPDATE ai_summary_steps SET state='completed',output=$3,error_code=NULL WHERE workflow_id=$1 AND key=$2",[workflow.id,step.key,jsonbPayload(points)]);
+ await publishSummary(db,workflow.id,input,plan,{...outputs,[step.key]:points});
+ return true;
+}
+
 export async function resumeSummary(owner:string,id:string,expectedRevision?:number){return transaction(async db=>{
  const w=(await db.query('SELECT * FROM ai_summary_workflows WHERE owner=$1 AND id=$2 FOR UPDATE',[owner,id])).rows[0];if(!w)throw Error('not_found');
  // A late retry must not revive an attempt replaced by a newer record job.
@@ -99,6 +190,7 @@ export async function resumeSummary(owner:string,id:string,expectedRevision?:num
  }
  if(expectedRevision!==undefined&&(!Number.isSafeInteger(expectedRevision)||expectedRevision<0))throw Error('invalid_summary_input');
  if(expectedRevision!==undefined&&w.revision!==expectedRevision)return {id,state:w.state};
+ if(expectedRevision!==undefined&&await resumeRecordAtLimit(db,w))return {id,state:'queued'};
  if(w.state==='needs_attention'&&w.error_code==='budget_exhausted'&&new Date(w.expires_at)>new Date()){
  await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL WHERE id=$1",[id]);await wake(db,id);return {id,state:'queued'};}
  // Recover jobs stopped by the older billing-uncertainty classification.
@@ -124,14 +216,24 @@ export async function resumeSummary(owner:string,id:string,expectedRevision?:num
    await wake(db,id);return {id,state:'queued'};
   }
  }
- // Resume only a confirmed output-limit failure, retaining all checked work.
+ // Resume confirmed output-limit failures from their stored provider receipt.
  if(w.state==='needs_attention'&&w.error_code==='incomplete'&&new Date(w.expires_at)>new Date()&&w.calls<w.max_calls){
-  const rows=(await db.query(`SELECT s.attempt,j.state job_state,j.provider_id,p.result FROM ai_summary_steps s
+  const rows=(await db.query(`SELECT s.key,s.attempt,s.error_code,j.state job_state,j.provider_id,
+   jsonb_build_object('diagnostics',p.result->'diagnostics') AS result FROM ai_summary_steps s
    JOIN ai_jobs j ON j.id=s.job_id LEFT JOIN ai_payloads p ON p.job_id=j.id AND p.expires_at>now()
    WHERE s.workflow_id=$1 AND s.state='running' AND j.state NOT IN ('queued','running','completed')`,[id])).rows;
-  if(rows.length&&rows.every((row:any)=>confirmedSummaryOutputLimit(row)&&row.attempt<2)){
+  const canExpand=w.kind==='practitioner'&&expectedRevision!==undefined&&rows.length>0
+    &&rows.length<=w.max_calls-w.calls&&rows.every(canExpandSummaryOutput);
+  if(canExpand){
+   for(const row of rows)await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,outputRecoveryCode]);
+  }
+  if(canExpand||rows.length&&rows.every((row:any)=>confirmedSummaryOutputLimit(row)&&row.attempt<2
+      &&(w.kind!=='practitioner'||row.result?.diagnostics?.outputTokenLimit!==summaryOutputRecoveryLimit))){
    await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1",[id]);
    await wake(db,id);return {id,state:'queued'};
+  }
+  if(w.kind==='practitioner'&&expectedRevision!==undefined){
+   return {id,state:w.state,incompleteSteps:incompleteStepDetails(rows)};
   }
  }
  // A formatting-only repair can retain the already checked original wording.
@@ -142,6 +244,22 @@ export async function resumeSummary(owner:string,id:string,expectedRevision?:num
    LEFT JOIN ai_jobs j ON j.id=s.job_id LEFT JOIN ai_payloads p ON p.job_id=j.id AND p.expires_at>now() WHERE s.workflow_id=$1`,[id])).rows;
   const outputs=Object.fromEntries(rows.filter((r:any)=>r.state==='completed').map((r:any)=>[r.key,r.output]));
   const unfinished=rows.filter((r:any)=>r.state!=='completed');
+  const terminal=p?.plan.at(-1) as Step|undefined;
+  if(expectedRevision!==undefined&&terminal&&unfinished.length===1&&unfinished[0].key===terminal.key
+    &&unfinished[0].state==='running'&&unfinished[0].job_state==='completed'
+    &&await publishSavedSynthesis(db,w,p.input,p.plan,terminal,outputs)){
+   return {id,state:'completed'};
+  }
+  const last=unfinished[0];
+  if(expectedRevision!==undefined&&terminal&&unfinished.length===1&&last.key===terminal.key&&last.state==='running'
+    &&last.job_state==='completed'&&!last.output&&w.calls<w.max_calls){
+   const candidate=snapshotRepairCandidate(last.result?.output,p.input,terminal,outputs);
+   if(candidate){
+    await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=NULL,output=$3 WHERE workflow_id=$1 AND key=$2",[id,last.key,jsonbPayload(candidate)]);
+    await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1",[id]);
+    await wake(db,id);return {id,state:'queued'};
+   }
+  }
   const referenceFailures=p?unfinished.filter((r:any)=>r.state==='running'&&r.job_state==='completed'&&r.attempt<2&&(auditCoverageReferenceFailure(r.result?.output,p.input,p.plan.find((s:Step)=>s.key===r.key),outputs)||auditSourceCoverageFailure(r.result?.output,p.input,p.plan.find((s:Step)=>s.key===r.key),outputs))):[];
   if(expectedRevision!==undefined&&referenceFailures.length&&w.calls<w.max_calls){
    for(const r of referenceFailures)await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=NULL WHERE workflow_id=$1 AND key=$2",[id,r.key]);
@@ -153,14 +271,44 @@ export async function resumeSummary(owner:string,id:string,expectedRevision?:num
    if(r.state!=='running'||r.job_state!=='completed')return false;
    const auditStep=p.plan.find((s:Step)=>s.key===r.key);
    if(auditStep&&repairAuditCoverage(r.result?.output,p.input,auditStep,outputs))return true;
-   try{const step=p.plan.find((s:Step)=>s.key===r.key);if(r.output){applyEditorialRepair(r.result?.output,r.output,p.input,step,outputs,true);return true;}return r.attempt>=3&&!!editorialRepairCandidate(r.result?.output,p.input,step,outputs);}catch{return false;}
+   try{const step=p.plan.find((s:Step)=>s.key===r.key);if(r.output?.kind==='snapshot-repair'){applySnapshotRepair(r.result?.output,r.output,p.input,step,outputs);return true;}if(r.output){applyEditorialRepair(r.result?.output,r.output,p.input,step,outputs,true);return true;}return r.attempt>=3&&!!editorialRepairCandidate(r.result?.output,p.input,step,outputs);}catch{return false;}
   });
   if(recoverable){
    await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1",[id]);
    await wake(db,id);return {id,state:'queued'};
   }
+  if(p?.input.kind==='practitioner'&&expectedRevision!==undefined&&w.calls<w.max_calls){
+   // Retry rejected, metered steps without replaying any accepted checkpoint.
+   // A completed provider response still has to pass the normal checks.
+   const retryable=completedFailures.filter((row:any)=>{
+    const step=p.plan.find((candidate:Step)=>candidate.key===row.key);
+    const raw=row.result?.output;
+    if(!step||typeof raw!=='string')return false;
+    const referenceFailure=auditCoverageReferenceFailure(raw,p.input,step,outputs)||auditSourceCoverageFailure(raw,p.input,step,outputs);
+    const automaticLimit=isConcisePublicationStep(p.input,step)?3:referenceFailure?2:1;
+    // A legacy final has no saved synthesis. Explicit Retry can re-edit
+    // its accepted inputs within the existing workflow/call budget.
+    if(row.attempt>automaticLimit && step.key!==terminal?.key)return false;
+    try {
+     if(row.output)applyEditorialRepair(raw,row.output,p.input,step,outputs,true);
+     else validatePoints(raw,p.input,step,outputs);
+     return false;
+    } catch {return true;}
+   }).slice(0,w.max_calls-w.calls);
+   if(retryable.length){
+    for(const row of retryable)await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,'invalid_summary_output']);
+    await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1",[id]);
+    await wake(db,id);return {id,state:'queued'};
+   }
+  }
+  if(w.kind==='practitioner'&&expectedRevision!==undefined){
+   return {id,state:w.state,invalidSteps:completedFailures.map((row:any)=>{
+    const step=p?.plan.find((candidate:Step)=>candidate.key===row.key);
+    return {phase: step?.phase??'unknown', final: row.key===terminal?.key, attempt: row.attempt};
+   })};
+  }
  }
- // Unknown provider outcomes and invalid clinical output are never blindly retried.
+ // Keep failed work parked when there is no eligible checkpoint to resume.
  return {id,state:w.state};
 });}
 export async function advanceSummary(id:string):Promise<string[]>{return transaction(async db=>{
@@ -182,7 +330,7 @@ export async function advanceSummary(id:string):Promise<string[]>{return transac
   if(['queued','running'].includes(row.job_state))continue;
   let failure:string|undefined;let editorialRepair=false;
   if(row.job_state==='completed'){
-   try {const step=plan.find(s=>s.key===row.key)!;const result=row.output?applyEditorialRepair(row.result?.output,row.output,input,step,outputs,true):validatePoints(row.result?.output,input,step,outputs);outputs[row.key]=result;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(result)]);continue;}
+   try {const step=plan.find(s=>s.key===row.key)!;const result=row.output?.kind==='snapshot-repair'?applySnapshotRepair(row.result?.output,row.output,input,step,outputs):row.output?applyEditorialRepair(row.result?.output,row.output,input,step,outputs,true):validatePoints(row.result?.output,input,step,outputs);outputs[row.key]=result;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(result)]);continue;}
    catch {
     const step=plan.find(s=>s.key===row.key)!;
     const repaired=repairAuditCoverage(row.result?.output,input,step,outputs);
@@ -191,31 +339,50 @@ export async function advanceSummary(id:string):Promise<string[]>{return transac
     if(row.attempt>=3){outputs[row.key]=candidate;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(candidate)]);continue;}
     row.output=candidate;editorialRepair=true;await db.query('UPDATE ai_summary_steps SET output=$3 WHERE workflow_id=$1 AND key=$2',[id,row.key,jsonbPayload(candidate)]);}}}
   }else failure=confirmedSummaryProviderFailure(row)?'provider_failed':row.job_state==='uncertain'?'provider_outcome_unknown':row.job_state??'missing_provider_result';
-  const providerFailed=confirmedSummaryProviderFailure(row);
-  const outputLimited=confirmedSummaryOutputLimit(row);
-  const transient=providerFailed || outputLimited || row.job_state==='incomplete'&&[429,502,503,504].includes(row.result?.diagnostics?.providerHTTPStatus);
+  const expandOutput=input.kind==='practitioner'&&canExpandSummaryOutput(row);
+  const reachedExpandedLimit=input.kind==='practitioner'&&confirmedSummaryOutputLimit(row)
+    &&row.result?.diagnostics?.outputTokenLimit===summaryOutputRecoveryLimit;
+  const transient=canRetryTransientSummaryStep(row)&&!reachedExpandedLimit;
   const auditReferenceRetry=failure==='invalid_summary_output'&&row.attempt<2&&(auditCoverageReferenceFailure(row.result?.output,input,plan.find(s=>s.key===row.key)!,outputs)||auditSourceCoverageFailure(row.result?.output,input,plan.find(s=>s.key===row.key)!,outputs));
   const repair=auditReferenceRetry||editorialRepair||failure==='invalid_summary_output'&&row.attempt<(isConcisePublicationStep(input,plan.find(s=>s.key===row.key)!)?3:1);
-  if((repair||transient&&row.attempt<(providerFailed||outputLimited?2:5))&&w.calls<w.max_calls){
+  if((repair||transient)&&w.calls<w.max_calls){
    row.state='queued';row.attempt++;row.job_id=null;
-   await db.query("UPDATE ai_summary_steps SET state='queued',attempt=$3,job_id=NULL,error_code=$4 WHERE workflow_id=$1 AND key=$2",[id,row.key,row.attempt,failure]);
+   await db.query("UPDATE ai_summary_steps SET state='queued',attempt=$3,job_id=NULL,error_code=$4 WHERE workflow_id=$1 AND key=$2",[id,row.key,row.attempt,expandOutput?outputRecoveryCode:failure]);
    // Archive every child ID for expiry/receipt cleanup, including rejected attempts.
    const delay=transient?Math.min(60,2**row.attempt)+Math.floor(Math.random()*3):0;
    await db.query("UPDATE ai_summary_workflows SET state='retry_scheduled',retry_at=now()+$2*interval '1 second' WHERE id=$1",[id,delay]);
    await wake(db,id,delay);return [];
-  }else {await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code=$2,revision=revision+1 WHERE id=$1",[id,failure]);await db.query('DELETE FROM ai_summary_outbox WHERE workflow_id=$1',[id]);return [];}
+  }else {
+   const terminal=plan.at(-1);
+   const confirmedFinalFailure=failure==='invalid_summary_output'&&row.job_state==='completed'
+     ||confirmedSummaryProviderFailure(row)||confirmedSummaryOutputLimit(row);
+   if(confirmedFinalFailure&&terminal&&terminal.key===row.key
+     &&rows.every((candidate:any)=>candidate.key===row.key||candidate.state==='completed')
+     &&await publishSavedSynthesis(db,w,input,plan,terminal,outputs))return [];
+   await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code=$2,revision=revision+1 WHERE id=$1",[id,failure]);
+   await db.query('DELETE FROM ai_summary_outbox WHERE workflow_id=$1',[id]);
+   return [];
+  }
  }
  if(rows.every((r:any)=>r.state==='completed')){
-  try {const result=canonical(summaryResult(input,plan,outputs));await db.query('UPDATE ai_summary_payloads SET result=$2 WHERE workflow_id=$1',[id,result]);await db.query("UPDATE ai_summary_workflows SET state='completed',revision=revision+1,error_code=NULL WHERE id=$1",[id]);await db.query('DELETE FROM ai_summary_outbox WHERE workflow_id=$1',[id]);}
+  try {await publishSummary(db,id,input,plan,outputs);}
   catch {await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='unsupported_summary' WHERE id=$1",[id]);}
   return [];
  }
  const concurrent=Number((await db.query("SELECT count(*) FROM ai_summary_steps s JOIN ai_summary_workflows w ON w.id=s.workflow_id WHERE w.owner=$1 AND w.state=ANY($2::text[]) AND s.state='running'",[w.owner,active])).rows[0].count);
  let slots=Math.max(0,summaryConcurrency(w.execution_policy)-concurrent),calls=Number(w.calls);
  for(const step of plan){const row=rows.find((r:any)=>r.key===step.key);if(!slots||row.state!=='queued'||!step.dependencies.every(k=>outputs[k]!==undefined))continue;
-  if(calls>=w.max_calls){await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='workflow_limit' WHERE id=$1",[id]);return [];}
+  if(calls>=w.max_calls){
+   if(rows.some((r:any)=>r.state==='running'))break;
+   await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='workflow_limit',calls=$2,revision=revision+1 WHERE id=$1",[id,calls]);
+   await db.query('DELETE FROM ai_summary_outbox WHERE workflow_id=$1',[id]);
+   return [];
+  }
   try {
-   const payload=summaryPayload(input,step,outputs,row.attempt,row.output??undefined);
+   const payload=row.output?.kind==='snapshot-repair'
+    ?snapshotRepairPayload(input,step,outputs,row.attempt,row.output)
+    :summaryPayload(input,step,outputs,row.attempt,row.output??undefined);
+   if(input.kind==='practitioner'&&row.error_code===outputRecoveryCode)payload.summaryOutputRecovery=true;
    const child=await submitWithinTransaction(db,w.owner,payload,w.budget_id,'gpt-6-luna',summaryReasoning(w.execution_policy,step),undefined,undefined,step.serviceTier);
    await db.query('INSERT INTO ai_summary_children(workflow_id,job_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,child.id]);
    await db.query('UPDATE ai_payloads SET expires_at=LEAST(expires_at,$2) WHERE job_id=$1',[child.id,w.expires_at]);

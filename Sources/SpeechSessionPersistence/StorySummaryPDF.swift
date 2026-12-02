@@ -5,6 +5,35 @@ import SwiftUI
 
 /// Native, selectable text with wrapped table cells and repeated headers on continuation pages.
 public enum StorySummaryPDF {
+    private enum Layout {
+        static let pageSize = CGSize(width: 612, height: 792)
+        static let margin: CGFloat = 50
+        static let width = pageSize.width - margin * 2
+        static let right = margin + width
+        static let top: CGFloat = 740
+        static let continuationTop: CGFloat = 718
+        static let bottom: CGFloat = 58
+        static let spacing: CGFloat = 4
+        static let sectionGap = spacing * 2
+        static let paragraphGap: CGFloat = 7
+        static let tableGap = spacing * 3
+        static let cellInset: CGFloat = 6
+        static let cellTextSize: CGFloat = 10
+        static let dateTextSize: CGFloat = 7.5
+        static let minimumRowHeight = cellInset * 2 + 18
+
+        static func columns(_ headers: [String], labTrends: Bool = false) -> [CGFloat] {
+            let spans: [CGFloat]
+            switch headers.count {
+            case 2: spans = [2, 10]
+            case 3: spans = headers == FounderSummaryPresentation.conditionHeaders ? [2, 7, 3] : [3, 7, 2]
+            case 4: spans = labTrends ? [3, 3, 4, 2] : [2, 5, 3, 2]
+            default: return headers.map { _ in width / CGFloat(headers.count) }
+            }
+            return spans.map { $0 * width / 12 }
+        }
+    }
+
     public struct Typography {
         public let title: CTFont
         public let heading: CTFont
@@ -33,14 +62,14 @@ public enum StorySummaryPDF {
         }
     }
     public static func render(text:String,title:String,generatedAt:Date,patientName:String?=nil,labs:[StoryLabReading]=[],bulletDates:[StorySummaryBulletDate]=[],providerContacts:[CareTeamMember]=[],typography:Typography?=nil,excludeSensitiveDetails:Bool=false,summary:StorySharedSummary?=nil,drawChart:((StoryLabSeries,CGContext,CGRect)->Void)?=nil) throws -> Data {
-        let output=NSMutableData();var page=CGRect(x:0,y:0,width:612,height:792)
+        let output=NSMutableData();var page = CGRect(origin: .zero, size: Layout.pageSize)
         guard let consumer=CGDataConsumer(data:output as CFMutableData),let context=CGContext(consumer:consumer,mediaBox:&page,nil) else {throw StoryEditError.invalidMutation}
         let ink=typography?.ink ?? CGColor(red:0.282,green:0.239,blue:0.247,alpha:1)
         let wash=typography?.tableFill ?? CGColor(red:1,green:0.933,blue:0.812,alpha:1)
         let rule=CGColor(red:0.88,green:0.85,blue:0.83,alpha:1)
         let secondary=CGColor(red:0.443,green:0.392,blue:0.408,alpha:1)
         let accent=CGColor(red:0.651,green:0.2,blue:0.188,alpha:1)
-        var y:CGFloat=740;var pageNumber=0
+        var y = Layout.top; var pageNumber = 0
         func attributed(_ text:String,size:CGFloat=10.5,bold:Bool=false,color:CGColor?=nil,displayTitle:Bool=false)->NSAttributedString {
             var spacing:CGFloat=2
             let style=withUnsafePointer(to:&spacing) {pointer in
@@ -70,29 +99,29 @@ public enum StorySummaryPDF {
         func finishSnapshotRail() {
             if let top = snapshotTop, let bottom = snapshotBottom, top > bottom {
                 context.setFillColor(accent)
-                context.fill(CGRect(x:50,y:bottom,width:2.5,height:top-bottom))
+                context.fill(CGRect(x:Layout.margin,y:bottom,width:2.5,height:top-bottom))
             }
             snapshotTop = nil; snapshotBottom = nil
         }
         func newPage() throws {
             if pageNumber>0 {finishSnapshotRail();context.endPDFPage()}
             guard pageNumber<100 else {throw StoryEditError.invalidMutation}
-            context.beginPDFPage(nil);pageNumber+=1;y=740
+            context.beginPDFPage(nil);pageNumber+=1;y=Layout.top
             context.setFillColor(CGColor(gray:1,alpha:1));context.fill(page);context.textMatrix = .identity
             context.setStrokeColor(rule);context.setLineWidth(0.5)
-            context.move(to:CGPoint(x:50,y:46));context.addLine(to:CGPoint(x:562,y:46));context.strokePath()
-            context.textPosition=CGPoint(x:50,y:30)
+            context.move(to:CGPoint(x:Layout.margin,y:46));context.addLine(to:CGPoint(x:Layout.right,y:46));context.strokePath()
+            context.textPosition=CGPoint(x:Layout.margin,y:30)
             CTLineDraw(CTLineCreateWithAttributedString(attributed("Collective Care",size:8.5,bold:true,color:secondary)),context)
             let number=CTLineCreateWithAttributedString(attributed("\(pageNumber)",size:8.5,color:secondary))
-            context.textPosition=CGPoint(x:562-CGFloat(CTLineGetTypographicBounds(number,nil,nil,nil)),y:30)
+            context.textPosition=CGPoint(x:Layout.right-CGFloat(CTLineGetTypographicBounds(number,nil,nil,nil)),y:30)
             CTLineDraw(number,context)
             if pageNumber > 1 {
                 let runningTitle=[title,patientName?.isEmpty == false ? patientName:nil].compactMap{$0}.joined(separator:"  ·  ")
                 let line=CTLineCreateWithAttributedString(attributed(runningTitle,size:9,color:secondary))
-                let clipped=CTLineCreateTruncatedLine(line,512,.end,CTLineCreateWithAttributedString(attributed("…",size:9,color:secondary))) ?? line
-                context.textPosition=CGPoint(x:50,y:749);CTLineDraw(clipped,context)
-                context.setStrokeColor(rule);context.move(to:CGPoint(x:50,y:737));context.addLine(to:CGPoint(x:562,y:737));context.strokePath()
-                y=718
+                let clipped=CTLineCreateTruncatedLine(line,Double(Layout.width),.end,CTLineCreateWithAttributedString(attributed("…",size:9,color:secondary))) ?? line
+                context.textPosition=CGPoint(x:Layout.margin,y:749);CTLineDraw(clipped,context)
+                context.setStrokeColor(rule);context.move(to:CGPoint(x:Layout.margin,y:737));context.addLine(to:CGPoint(x:Layout.right,y:737));context.strokePath()
+                y=Layout.continuationTop
             }
         }
         func paragraph(_ string:String,size:CGFloat=10.5,bold:Bool=false,color:CGColor?=nil,keepNext:CGFloat=0,bullet:Bool=false,displayTitle:Bool=false, accentRange: NSRange? = nil, accentColor: CGColor? = nil, dateTag: String? = nil, highlighted: Bool = false, band: Bool = false) throws {
@@ -117,7 +146,7 @@ public enum StorySummaryPDF {
             }
             let inset: CGFloat = highlighted ? 12 : 0
             let indent: CGFloat = bullet ? 14 : 0
-            let width = 512 - indent - inset * 2
+            let width = Layout.width - indent - inset * 2
             if bullet, let separator=string.range(of:" — ") {
                 let prefix=value.attributedSubstring(from:NSRange(string.startIndex..<separator.upperBound,in:string))
                 var hanging=min(CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(prefix),nil,nil,nil)),width * 0.4)
@@ -131,50 +160,74 @@ public enum StorySummaryPDF {
                 value.addAttribute(NSAttributedString.Key(kCTParagraphStyleAttributeName as String),value:style,range:NSRange(location:0,length:value.length))
             }
             let total=height(value,width:width)
-            if y-58 < min(total+keepNext,682) {try newPage()}
+            if y-Layout.bottom < min(total+keepNext,Layout.continuationTop-Layout.bottom) {try newPage()}
             var offset=0
             while offset<value.length {
                 let remaining=value.attributedSubstring(from:NSRange(location:offset,length:value.length-offset))
-                let h=min(height(remaining,width:width),y-58)
+                let h=min(height(remaining,width:width),y-Layout.bottom)
                 extendSnapshot(top: y+5, bottom: y-h-5)
                 if band {
                     context.setFillColor(CGColor(red:0.985,green:0.965,blue:0.93,alpha:1))
-                    context.fill(CGRect(x:50,y:y-h-5,width:512,height:h+10))
+                    context.fill(CGRect(x:Layout.margin,y:y-h-5,width:Layout.width,height:h+10))
                 }
                 if bullet && offset == 0 {
-                    draw(attributed("•",size:size),rect:CGRect(x:50+inset,y:y-h,width:indent,height:h))
+                    draw(attributed("•",size:size),rect:CGRect(x:Layout.margin+inset,y:y-h,width:indent,height:h))
                 }
-                let count=draw(value,offset:offset,rect:CGRect(x:50+inset+indent,y:y-h,width:width,height:h))
+                let count=draw(value,offset:offset,rect:CGRect(x:Layout.margin+inset+indent,y:y-h,width:width,height:h))
                 guard count>0 else {throw StoryEditError.invalidMutation}
                 offset+=count;y-=h
                 if offset<value.length {try newPage()}
             }
-            y -= highlighted ? 8 : bullet ? 4 : 7
+            y -= highlighted ? Layout.sectionGap : bullet ? Layout.spacing : Layout.paragraphGap
+        }
+        let cellPadding = Layout.cellInset * 2
+        func tableHeader(_ headers: [String], widths: [CGFloat]) -> (values: [NSAttributedString], height: CGFloat) {
+            guard !(headers.count == 3 && headers.last == "Date") else { return ([], 0) }
+            let values = headers.map { attributed($0, size: Layout.cellTextSize, bold: true) }
+            let contentHeight = zip(values, widths).map { height($0, width: $1 - cellPadding) }.max() ?? 0
+            return (values, contentHeight + cellPadding)
+        }
+        func tableCell(_ text: String, column: Int, headers: [String]) -> NSAttributedString {
+            let date = headers[column] == "Date" || headers[column] == "When"
+            return attributed(text, size: date ? Layout.dateTextSize : Layout.cellTextSize,
+                              bold: column == 0, color: date ? secondary : ink)
+        }
+        func tableRowHeight(_ row: [String], headers: [String], widths: [CGFloat]) -> CGFloat {
+            let content = row.prefix(headers.count).enumerated().map { column, text in
+                height(tableCell(text, column: column, headers: headers), width: widths[column] - cellPadding)
+            }
+            return (content.max() ?? 0) + cellPadding
+        }
+        func tableStartHeight(headers: [String], widths: [CGFloat], headerHeight: CGFloat, first: [String]) -> CGFloat {
+            let rowCapacity = Layout.continuationTop - Layout.bottom - headerHeight
+            let firstHeight = tableRowHeight(first, headers: headers, widths: widths)
+            return headerHeight + (firstHeight <= rowCapacity ? firstHeight : Layout.minimumRowHeight)
         }
         func table(headers:[String],rows:[[String]],series:[StoryLabSeries]=[],rowDates:[String?]=[],accentStripe:Bool=false) throws {
-            let fractions:[CGFloat] = !series.isEmpty ? [0.24,0.24,0.34,0.18] : headers.count==2 ? [0.20,0.80] : headers.count==3 ? [0.24,0.60,0.16] : [0.20,0.43,0.22,0.15]
-            let widths=fractions.map{$0*512}
-            let headerValues=headers.map{attributed($0,size:10,bold:true,color:ink)}
-            let showHeader = !(headers.count == 3 && headers.last == "Date")
-            let headerHeight:CGFloat = showHeader ? zip(headerValues,widths).map{height($0.0,width:$0.1-10)}.max()!+10 : 0
-            guard headerHeight<220 else {throw StoryEditError.invalidMutation}
+            guard !headers.isEmpty, let first = rows.first else { return }
+            let widths = Layout.columns(headers, labTrends: !series.isEmpty)
+            let (headerValues, headerHeight) = tableHeader(headers, widths: widths)
+            guard headerHeight < 220, widths.allSatisfy({ $0 > cellPadding }) else { throw StoryEditError.invalidMutation }
             func header() {
-                guard showHeader else { return }
+                guard headerHeight > 0 else { return }
                 extendSnapshot(top:y,bottom:y-headerHeight)
-                context.setFillColor(wash);context.fill(CGRect(x:50,y:y-headerHeight,width:512,height:headerHeight))
-                var x:CGFloat=50
+                context.setFillColor(wash);context.fill(CGRect(x:Layout.margin,y:y-headerHeight,width:Layout.width,height:headerHeight))
+                var x = Layout.margin
                 for column in headers.indices {
-                    draw(headerValues[column],rect:CGRect(x:x+5,y:y-headerHeight+5,width:widths[column]-10,height:headerHeight-10));x+=widths[column]
+                    draw(headerValues[column],rect:CGRect(x:x+Layout.cellInset,y:y-headerHeight+Layout.cellInset,width:widths[column]-cellPadding,height:headerHeight-cellPadding));x+=widths[column]
                 }
                 y-=headerHeight
             }
-            if y-58<headerHeight+50 {try newPage()};header()
+            let rowCapacity = Layout.continuationTop - Layout.bottom - headerHeight
+            if y - Layout.bottom < tableStartHeight(headers: headers, widths: widths, headerHeight: headerHeight, first: first) {
+                try newPage()
+            }
+            header()
             for (index,row) in rows.enumerated() {
                 let trend = series.indices.contains(index) ? series[index] : nil
                 var chartHeight: CGFloat = trend?.points.isEmpty == false && drawChart != nil ? 16 : 0
-                let values=row.enumerated().map { column, text -> NSAttributedString in
-                    let isDateColumn = (headers.last == "Date" || headers.last == "When") && column == headers.count-1 || headers.first == "When" && column == 0
-                    let value=NSMutableAttributedString(attributedString:attributed(text,size:isDateColumn ? 7.5 : 10,bold:column == 0,color:isDateColumn ? secondary : ink))
+                let values = row.prefix(headers.count).enumerated().map { column, text -> NSAttributedString in
+                    let value = NSMutableAttributedString(attributedString: tableCell(text, column: column, headers: headers))
                     if column == 1, rowDates.indices.contains(index), let date = rowDates[index] {
                         value.append(attributed("  " + date.replacingOccurrences(of:" ",with:"\u{00a0}"),size:7.5,color:secondary))
                     }
@@ -187,28 +240,29 @@ public enum StorySummaryPDF {
                         }
                     }
                     return value
-                };var offsets=Array(repeating:0,count:row.count)
+                };var offsets=Array(repeating:0,count:values.count)
                 var pending=true
                 while pending {
                     let heights=values.indices.map{column -> CGFloat in
                         if offsets[column]>=values[column].length {return 0}
-                        return height(values[column].attributedSubstring(from:NSRange(location:offsets[column],length:values[column].length-offsets[column])),width:widths[column]-10) + (column == 2 ? chartHeight : 0)
+                        return height(values[column].attributedSubstring(from:NSRange(location:offsets[column],length:values[column].length-offsets[column])),width:widths[column]-cellPadding) + (column == 2 ? chartHeight : 0)
                     }
-                    let wanted=(heights.max() ?? 0)+10
-                    if y-58<min(wanted,682-headerHeight) {try newPage();header()}
-                    let rowHeight=min(wanted,y-58)
+                    let wanted = (heights.max() ?? 0) + cellPadding
+                    let needed = wanted <= rowCapacity ? wanted : Layout.minimumRowHeight
+                    if y - Layout.bottom < needed { try newPage(); header() }
+                    let rowHeight = min(wanted, y - Layout.bottom)
                     extendSnapshot(top:y,bottom:y-rowHeight)
                     if accentStripe && !snapshotActive {
                         context.setFillColor(accent)
                         context.fill(CGRect(x:46,y:y-rowHeight,width:2.5,height:rowHeight))
                     }
-                    var x:CGFloat=50;var progressed=0
+                    var x = Layout.margin;var progressed=0
                     for column in values.indices {
                         if column == 2, chartHeight > 0, let trend {
-                            drawChart?(trend,context,CGRect(x:x+5,y:y-5-chartHeight,width:widths[column]-10,height:chartHeight))
+                            drawChart?(trend,context,CGRect(x:x+Layout.cellInset,y:y-Layout.cellInset-chartHeight,width:widths[column]-cellPadding,height:chartHeight))
                         }
                         if offsets[column]<values[column].length {
-                            let count=draw(values[column],offset:offsets[column],rect:CGRect(x:x+5,y:y-rowHeight+5,width:widths[column]-10,height:rowHeight-10-(column == 2 ? chartHeight : 0)))
+                            let count=draw(values[column],offset:offsets[column],rect:CGRect(x:x+Layout.cellInset,y:y-rowHeight+Layout.cellInset,width:widths[column]-cellPadding,height:rowHeight-cellPadding-(column == 2 ? chartHeight : 0)))
                             offsets[column]+=count;progressed+=count
                         }
                         x+=widths[column]
@@ -216,12 +270,12 @@ public enum StorySummaryPDF {
                     guard progressed>0 || values.allSatisfy({$0.length==0}) else {throw StoryEditError.invalidMutation}
                     chartHeight = 0
                     y-=rowHeight
-                    context.setStrokeColor(rule);context.setLineWidth(0.4);context.move(to:CGPoint(x:50,y:y));context.addLine(to:CGPoint(x:562,y:y));context.strokePath()
+                    context.setStrokeColor(rule);context.setLineWidth(0.4);context.move(to:CGPoint(x:Layout.margin,y:y));context.addLine(to:CGPoint(x:Layout.right,y:y));context.strokePath()
                     pending=values.indices.contains{offsets[$0]<values[$0].length}
                     if pending {try newPage();header()}
                 }
             }
-            y-=12
+            y -= Layout.tableGap
         }
         try newPage()
         try paragraph("COLLECTIVE CARE",size:9,bold:true,color:accent,keepNext:90)
@@ -233,7 +287,7 @@ public enum StorySummaryPDF {
         try paragraph("Prepared " + dateFormatter.string(from:generatedAt),size:9,color:secondary,keepNext:30)
         y-=4
         context.setStrokeColor(rule);context.setLineWidth(0.7)
-        context.move(to:CGPoint(x:50,y:y));context.addLine(to:CGPoint(x:562,y:y));context.strokePath()
+        context.move(to:CGPoint(x:Layout.margin,y:y));context.addLine(to:CGPoint(x:Layout.right,y:y));context.strokePath()
         y-=16
         let labs = excludeSensitiveDetails ? labs.filter { !StorySummarySharing.isSensitive([$0.name,$0.result,$0.specimen,$0.context,$0.interpretation].joined(separator:" ")) } : labs
         let abnormalLabs = labs.filter { $0.abnormalLabel != nil }
@@ -242,6 +296,44 @@ public enum StorySummaryPDF {
         let organized = founder?.blocks ?? presentation.blocks
         let displayDates = founder?.dates ?? presentation.dates
         let blocks = excludeSensitiveDetails ? StorySummarySharing.excludingSensitiveDetails(organized) : organized
+        func heightToFirstContent(after index: Int) -> CGFloat {
+            var reserved = Layout.paragraphGap
+            for block in blocks.dropFirst(index + 1) {
+                switch block {
+                case let .heading(title, level):
+                    guard level > 2 else { return reserved }
+                    reserved += Layout.spacing + height(attributed(title, size: 11, bold: true), width: Layout.width)
+                        + Layout.paragraphGap
+                case let .paragraph(text), let .bullet(text):
+                    return reserved + min(60, height(attributed(text), width: Layout.width))
+                case let .table(headers, rows):
+                    guard let first = rows.first, !headers.isEmpty else { continue }
+                    let widths = Layout.columns(headers)
+                    let headerHeight = tableHeader(headers, widths: widths).height
+                    return reserved + tableStartHeight(headers: headers, widths: widths, headerHeight: headerHeight, first: first)
+                }
+            }
+            return reserved
+        }
+
+        let evidenceByID = Dictionary((summary?.evidence ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var recordNumbers: [String: Int] = [:]
+        var recordTitles: [String] = []
+        func snapshotCitation(_ point: String) -> String {
+            var numbers = Set<Int>()
+            for id in founder?.snapshotSources[point] ?? [] {
+                guard let evidence = evidenceByID[id] else { continue }
+                let key = evidence.recordID?.uuidString ?? id
+                if recordNumbers[key] == nil {
+                    recordNumbers[key] = recordTitles.count + 1
+                    let title = evidence.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    recordTitles.append(title.isEmpty || (excludeSensitiveDetails && StorySummarySharing.isSensitive(title)) ? "Source record" : title)
+                }
+                if let number = recordNumbers[key] { numbers.insert(number) }
+            }
+            return numbers.isEmpty ? "" : " [" + numbers.sorted().map(String.init).joined(separator: ", ") + "]"
+        }
+
         var section=""
         var renderedRows=Set<Int>()
         for (index,block) in blocks.enumerated() {
@@ -249,17 +341,8 @@ public enum StorySummaryPDF {
             switch block {
             case let .heading(value,level):
                 if level == 2 {finishSnapshotRail(); snapshotActive=false; section=value}
-                y-=level==2 ? 7:3
-                var following:CGFloat=24
-                if index+1<blocks.count {
-                    switch blocks[index+1] {
-                    case let .paragraph(next), let .bullet(next):following=min(60,height(attributed(next),width:512))+8
-                    case .heading:following=70
-                    case let .table(headers,_):
-                        let width:CGFloat=headers.count==2 ? 110:headers.count==3 ? 127:101
-                        following=(headers.map{height(attributed($0,size:10,bold:true),width:width)}.max() ?? 16)+66
-                    }
-                }
+                y -= level == 2 ? Layout.sectionGap : Layout.spacing
+                var following = heightToFirstContent(after: index)
                 if level == 2, value == "Labs & Investigations" {following=max(following,90)}
                 let snapshotGroup = level > 2 && section == "Clinical Snapshot"
                 try paragraph(value,size:level==2 ? 13:11,bold:true,color:snapshotGroup ? ink : accent,keepNext:following,highlighted:snapshotGroup,band:snapshotGroup)
@@ -299,11 +382,20 @@ public enum StorySummaryPDF {
                 }
             case let .bullet(value):
                 let date=displayDates.first{StorySummaryDocument.shareShorthand($0.text)==value}?.displayLabel()
-                try paragraph(value, bullet: true, dateTag: date, highlighted: section == "Clinical Snapshot")
+                let citation = section == "Clinical Snapshot" ? snapshotCitation(value) : ""
+                try paragraph(value + citation, bullet: true, dateTag: date, highlighted: section == "Clinical Snapshot")
             case let .paragraph(value):try paragraph(value, highlighted: section == "Clinical Snapshot")
             case let .table(headers,rows):try table(headers:headers,rows:rows)
             }
         }
-        finishSnapshotRail();context.endPDFPage();context.closePDF();return output as Data
+        finishSnapshotRail()
+        snapshotActive = false
+        if !recordTitles.isEmpty {
+            try paragraph("Clinical Snapshot sources", size: 11, bold: true, color: accent, keepNext: 22)
+            for (index, title) in recordTitles.enumerated() {
+                try paragraph("[\(index + 1)] " + title, size: 9, color: secondary)
+            }
+        }
+        context.endPDFPage();context.closePDF();return output as Data
     }
 }

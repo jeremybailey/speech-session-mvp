@@ -29,7 +29,7 @@ export type WorkloadType='initial'|'incremental'|'retry'|'development'|'unknown'
 export function workloadType(value:unknown):WorkloadType {
   return ['initial','incremental','retry','development'].includes(String(value))?value as WorkloadType:'unknown';
 }
-export type Payload = { stage: string; instructions: string; input: string; response_format: Record<string, unknown>;workload_type?:WorkloadType };
+export type Payload = { stage: string; instructions: string; input: string; response_format: Record<string, unknown>;workload_type?:WorkloadType; summaryOutputRecovery?: true };
 export function validatePayload(value: unknown, experimental = false): Payload {
   const p = value as Payload;
   if (!p || !stages.has(p.stage) || typeof p.instructions !== "string" || typeof p.input !== "string" ||
@@ -52,7 +52,7 @@ export function requestHash(owner: string, payload: Payload, model: ProcessingMo
   const secret = process.env.AI_DEDUPE_SECRET;
   if (!secret) throw new Error("dedupe_secret_unavailable");
   const {workload_type,...clinicalRequest}=payload;
-  const limit = outputTokenLimit(model, payload.stage);
+  const limit = outputTokenLimit(model, payload.stage, payload.summaryOutputRecovery);
   const identity = limit === 6000 ? modelIdentity(model, effort) : [modelIdentity(model, effort), `output-${limit}-v1`];
   return createHmac("sha256", secret).update(canonical([owner, "durable-v1", identity, clinicalRequest])).digest("hex");
 }
@@ -104,7 +104,7 @@ export async function submitWithinTransaction(db: PoolClient, owner: string, pay
       prior = (await db.query('SELECT id,state FROM ai_jobs WHERE owner=$1 AND request_hash=$2', [owner, hash])).rows[0];
     }
     if (prior) return {...prior,reused:true};
-    const reserve = reservation(model, outputTokenLimit(model, payload.stage), jobPricingVersion);
+    const reserve = reservation(model, outputTokenLimit(model, payload.stage, payload.summaryOutputRecovery), jobPricingVersion);
     if (BigInt(budget.used_nusd) + BigInt(budget.reserved_nusd) + BigInt(reserve) > BigInt(budget.limit_nusd)) throw new Error("budget_exhausted");
     await enforceFastDetailsBudget(db, owner, reserve);
     const id = randomUUID();

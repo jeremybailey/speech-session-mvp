@@ -40,6 +40,34 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertTrue(rows.contains{ $0.contains("Past") && $0.contains("partially helpful, discontinued due to discomfort") })
         XCTAssertTrue(summary.text.contains("Comprehensive Health History"))
     }
+    func testConditionRowsListEveryAttributedCareTeamMember() {
+        var summary = groupedSummary([
+            ("Condition-Specific Summary", "Hip pain — improved after seeing Dr. Taylor Chen", "Hip pain", nil),
+            ("Condition-Specific Summary", "Walking tolerance — unchanged", "Hip pain", nil)
+        ])
+        summary.providerContacts = [.init(name: "Taylor Chen"), .init(name: "Unlinked Example")]
+        summary.evidence[0].text = """
+        Hip pain
+        Improved with care.
+        Category: chiefComplaint
+        Patient-linked care provider: Morgan Bell — Physiotherapist
+        Clinical evidence: {"practitioner":"Dr. Taylor Chen"}
+
+        Another concern
+        Category: chiefComplaint
+        Patient-linked care provider: Unlinked Example
+        """
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let rows = view.blocks.flatMap { block -> [[String]] in
+            guard case let .table(headers, rows) = block, headers == FounderSummaryPresentation.conditionHeaders else { return [] }
+            return rows
+        }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?[2], "Morgan Bell\nDr. Taylor Chen")
+        XCTAssertEqual(rows.last?[2], "—")
+        XCTAssertEqual(view.sources["Hip pain — improved after seeing Dr. Taylor Chen"], ["e0"])
+    }
+
     func testProviderDedupExcludesUnseenAndLicenceNumbers() {
         let view=FounderSummaryPresentation(summary:fixture(),hasAbnormalLabs:false,patientName:nil)
         let rows=view.blocks.flatMap { if case let .table(headers,rows)=$0,headers.first=="Practitioner"{return rows};return [] }
@@ -83,6 +111,28 @@ final class FounderSummaryPresentationTests: XCTestCase {
         return summary
     }
 
+    func testLongReportKeepsEveryRowAndItsIndexedSourceAndDate() {
+        let items: [(String, String, String, String?)] = (0..<405).map { index in
+            ("Condition-Specific Summary", "Episode \(index) — documented symptoms and follow-up", "Concern \(index / 20)", nil)
+        }
+        var summary = groupedSummary(items)
+        summary.bulletDates = items.enumerated().map { index, item in
+            .init(text: item.1, labels: [], temporal: .init(role: "event",
+                  start: "2026-\(String(format: "%02d", index % 12 + 1))", end: nil, approximate: false))
+        }
+        let presentation = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let rows = presentation.blocks.flatMap { block -> [[String]] in
+            if case let .table(headers, rows) = block, headers == FounderSummaryPresentation.conditionHeaders { return rows }
+            return []
+        }
+        XCTAssertEqual(rows.count, items.count)
+        for (index, item) in items.enumerated() {
+            XCTAssertEqual(presentation.sources[item.1], ["e\(index)"])
+            let actual = rows.first { $0[1] == item.1 }?.first
+            XCTAssertEqual(actual, summary.bulletDates?[index].displayLabel())
+        }
+    }
+
     func testAdjacentTreatmentsKeepTheirOwnStatusesAndSources() {
         let summary = groupedSummary([
             ("Care Plan & Interventions", "Physiotherapy — partially helpful", "Hip pain", "Active"),
@@ -94,6 +144,107 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(rows.map { $0[2] }, ["Active", "Contingency"])
         XCTAssertEqual(view.sources["Physiotherapy — partially helpful"], ["e0"])
         XCTAssertEqual(view.sources["Physiotherapy — reassessment if symptoms persist"], ["e1"])
+    }
+
+    @MainActor func testRepeatedSnapshotTopicConsolidatesAcrossSubgroupsInPDF() throws {
+        let summary = groupedSummary([
+            ("Clinical Snapshot", "Walking tolerance — ten minutes with rests; uses cane outdoors", "Mobility — daily activities", nil),
+            ("Clinical Snapshot", "Grip strength — improved", "Hand symptoms", nil),
+            ("Clinical Snapshot", "Walking tolerance — Uses cane outdoors.; uneven ground remains difficult", "Mobility — rehabilitation", nil),
+            ("Clinical Snapshot", "Grip strength — improved", "Hand symptoms", nil),
+            ("Condition-Specific Summary", "Walking tolerance — previously limited to five minutes", "Mobility", nil),
+            ("Care Plan & Interventions", "Walking tolerance — reassess if symptoms worsen", "Mobility", "Contingency")
+        ])
+        let shared = "Walking tolerance — uses cane outdoors"
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        XCTAssertTrue(view.blocks.contains(.bullet(shared)))
+        XCTAssertFalse(view.blocks.contains { if case let .bullet(text) = $0 { return text.contains(";") }; return false })
+        XCTAssertEqual(view.sources[shared], ["e0", "e2"])
+        XCTAssertEqual(view.sources["Grip strength — improved"], ["e1", "e3"])
+        let data = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: "Synthetic Patient")
+        let pdf = try XCTUnwrap(PDFDocument(data: data)?.string)
+        XCTAssertEqual(pdf.components(separatedBy: "uses cane outdoors").count, 2)
+        XCTAssertTrue(pdf.contains("previously limited to five minutes"))
+        XCTAssertTrue(pdf.contains("Contingency"))
+        try data.write(to: URL(fileURLWithPath: "/tmp/cc-founder-consolidated-snapshot.pdf"))
+    }
+
+    @MainActor func testExportServerPublicationFixtures() throws {
+        guard let path = ProcessInfo.processInfo.environment["SUMMARY_PDF_FIXTURE_DIR"] else {
+            throw XCTSkip("Requires synthetic outputs from the server publication test")
+        }
+        struct Fixture: Decodable {
+            struct Record: Decodable { let id, text: String }
+            struct Result: Decodable {
+                let text, practitionerPolicy: String
+                let points: [StorySummaryPointReference]
+                let bulletDates: [StorySummaryBulletDate]
+            }
+            let evidence: [Record]
+            let result: Result
+        }
+        let directory = URL(fileURLWithPath: path)
+        for route in ["normal", "recovery"] {
+            let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: directory.appendingPathComponent(route + ".json")))
+            let text = try XCTUnwrap(StorySummaryTemplate.practitioner.validatedHandoff(fixture.result.text))
+            var summary = StorySharedSummary(templateID: StorySummaryTemplate.practitioner.rawValue, text: text, evidence: fixture.evidence.map {
+                StoryEvidence(id: $0.id, text: $0.text, recordID: UUID(), title: "Synthetic record " + $0.id)
+            })
+            summary.practitionerPolicy = fixture.result.practitionerPolicy
+            summary.pointReferences = fixture.result.points
+            summary.bulletDates = fixture.result.bulletDates
+            let data = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: "Synthetic Patient")
+            let pdf = try XCTUnwrap(PDFDocument(data: data))
+            XCTAssertEqual(pdf.pageCount, 1)
+            let content = try XCTUnwrap(pdf.string)
+            for expected in ["cause uncertain [1, 2]", "Clinical Snapshot sources", "Synthetic record 1001", "Synthetic record 1002"] {
+                XCTAssertTrue(content.contains(expected), expected)
+            }
+            try data.write(to: directory.appendingPathComponent(route + ".pdf"))
+        }
+    }
+
+    @MainActor func testClinicalHeadingsKeepDistinctEpisodesAndGroupByConcern() throws {
+        let summary = groupedSummary([
+            ("Clinical Snapshot", "Pregnancy — last documented in September; later outcome unknown", "Pregnancy — later pregnancy", nil),
+            ("Clinical Snapshot", "Function and strain — reduced work and financial pressure", "Pregnancy — current pregnancy", nil),
+            ("Clinical Snapshot", "Breathlessness — limits walking", "Asthma — current asthma", nil),
+            ("Clinical Snapshot", "Night symptoms — improving", "Asthma — later asthma", nil),
+            ("Condition-Specific Summary", "Delivery — prior episode", "Previous pregnancy", nil),
+            ("Condition-Specific Summary", "Hospitalization — during the first flare", "Asthma — first flare", nil)
+        ])
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        XCTAssertEqual(view.blocks.filter { $0 == .heading("Asthma", level: 3) }.count, 1)
+        XCTAssertTrue(view.blocks.contains(.heading("Pregnancy & birth", level: 3)))
+        XCTAssertTrue(view.blocks.contains(.heading("Wellbeing & support", level: 3)))
+        let pdf = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
+        let text = try XCTUnwrap(PDFDocument(data: pdf)?.string)
+        for phrase in ["Prior pregnancy, birth & postpartum", "Asthma — first flare", "later outcome unknown"] {
+            XCTAssertTrue(text.contains(phrase), phrase)
+        }
+        XCTAssertFalse(text.contains("current pregnancy"))
+    }
+
+    func testSnapshotKeepsSeparateDatesStatusesAndSensitiveDetails() {
+        var summary = groupedSummary([
+            ("Clinical Snapshot", "Mobility — walking uphill now possible", "Mobility", "Active"),
+            ("Clinical Snapshot", "Mobility — walking downhill remains difficult", "Mobility", "Active"),
+            ("Clinical Snapshot", "Mobility — return to running if cleared", "Mobility", "Contingency"),
+            ("Clinical Snapshot", "Mobility — discussed perineal pain", "Mobility", "Active")
+        ])
+        summary.bulletDates = zip(summary.pointReferences ?? [], ["2026-06", "2026-07", "2026-06", "2026-06"]).map { point, date in
+            .init(text: point.text, labels: [], temporal: .init(role: "event", start: date, end: nil, approximate: false))
+        }
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let filtered = StorySummarySharing.excludingSensitiveDetails(view.blocks)
+        XCTAssertEqual(filtered, [
+            .heading("Clinical Snapshot", level: 2), .heading("Mobility", level: 3),
+            .bullet("walking uphill now possible"), .bullet("walking downhill remains difficult"),
+            .bullet("return to running if cleared")
+        ])
+        XCTAssertEqual(view.dates.prefix(2).compactMap { $0.displayLabel() }, ["Jun 2026", "Jul 2026"])
+        XCTAssertEqual(view.sources["walking uphill now possible"], ["e0"])
+        XCTAssertEqual(view.sources["discussed perineal pain"], ["e3"])
     }
 
     func testAdjacentTopicsCannotMergeDifferentConditionGroups() {
@@ -115,11 +266,12 @@ final class FounderSummaryPresentationTests: XCTestCase {
             ("Clinical Snapshot", "Migraine — attacks prevent activity", "Migraine", nil),
             ("Clinical Snapshot", "Hip pain — limits walking", "Hip pain", nil)
         ]
-        for number in 1...8 {
-            items.append(("Care Coordination Summary", "Clinician \(number), PT — Clinic \(number); treated concern \(number); clinic\(number)@example.com", "", nil))
+        for number in 1...26 {
+            items.append(("Care Coordination Summary", "Clinician \(number), PT — Clinic \(number); treated concern \(number); coordinated follow-up with the rehabilitation team; clinic\(number)@example.com", "", nil))
         }
         for number in 1...24 {
-            items.append(("Condition-Specific Summary", "Episode \(number) — symptoms affected work; improvement with documented treatment; residual discomfort during activity", "Concern \((number - 1) / 6 + 1)", nil))
+            let clinicians = number == 1 ? "; treated by Clinician 1 and Clinician 2" : ""
+            items.append(("Condition-Specific Summary", "Episode \(number) — symptoms affected work; improvement with documented treatment; residual discomfort during activity" + clinicians, "Concern \((number - 1) / 6 + 1)", nil))
         }
         items.append(("Care Plan & Interventions", "Physiotherapy — partially helpful; stopped due to discomfort", "Hip pain", "Past"))
         let summary = groupedSummary(items)
@@ -128,8 +280,18 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertGreaterThan(pdf.pageCount, 1)
         let text = try XCTUnwrap(pdf.string)
         for number in 1...24 { XCTAssertTrue(text.contains("Episode \(number)"), "Missing episode \(number)") }
-        for number in 1...8 {
-            let page = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.first { $0.contains("Clinician \(number), PT") }
+        let pages = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }
+        let coordinationPages = pages.filter { $0.contains("Practice, contact & care") }
+        XCTAssertGreaterThanOrEqual(coordinationPages.count, 2)
+        XCTAssertTrue(coordinationPages[0].contains("Care Coordination Summary"))
+        XCTAssertTrue(pages[0].contains("Care Coordination Summary"))
+        XCTAssertTrue(text.contains("Care team"))
+        let firstCondition = try XCTUnwrap(pages.first { $0.contains("Episode 1") && $0.contains("Care team") })
+        XCTAssertTrue(firstCondition.contains("Condition-Specific Summary"))
+        XCTAssertTrue(firstCondition.contains("Clinician 1"))
+        XCTAssertTrue(firstCondition.contains("Clinician 2"))
+        for number in 1...26 {
+            let page = pages.first { $0.contains("Clinician \(number), PT") }
             XCTAssertNotNil(page)
             XCTAssertTrue(page?.contains("clinic\(number)@example.com") == true)
             XCTAssertTrue(page?.contains("treated concern \(number)") == true)

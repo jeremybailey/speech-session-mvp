@@ -23,6 +23,12 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
  if(!durableEnabledForOwner(owner)||!summariesEnabled())return res.status(503).json({error:{code:'summary_disabled'}});
  if(req.method==='POST'){
   const result=req.query.id?await resumeSummary(owner,id,req.body?.expectedRevision):await submitSummary(owner,req.body);
+  if('incompleteSteps' in result){
+   console.info('practitioner_summary_retry_incomplete',JSON.stringify(result.incompleteSteps));
+  }
+  if('invalidSteps' in result){
+   console.info('practitioner_summary_retry_invalid',JSON.stringify(result.invalidSteps));
+  }
   // Publication is best-effort here: the independent outbox sweep is authoritative.
   await dispatchSummaries().catch(()=>{});return res.status(202).json(result);
  }

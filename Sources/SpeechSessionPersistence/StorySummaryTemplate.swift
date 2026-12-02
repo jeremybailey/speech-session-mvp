@@ -72,7 +72,7 @@ public enum StorySummaryTemplate:String,CaseIterable,Codable,Sendable {
             return line
         }.joined(separator:"\n")
         let headings=normalized.components(separatedBy:"\n").filter{$0.hasPrefix("## ")}.map{String($0.dropFirst(3)).trimmingCharacters(in:.whitespaces)}
-        guard headings == sections,!text.isEmpty,text.count<=12000,!StorySummaryDocument.hasBrokenTable(normalized) else{return nil}
+        guard headings == sections, !text.isEmpty, !StorySummaryDocument.hasBrokenTable(normalized) else { return nil }
         return normalized
     }
 }
@@ -345,10 +345,13 @@ public enum StorySummaryDocument {
     public static func practitionerPresentation(_ text: String, hasAbnormalLabs: Bool, bulletDates: [StorySummaryBulletDate], providerContacts: [CareTeamMember] = [], patientName: String? = nil, canMergeAdjacentPoints: ((String, String) -> Bool)? = nil) -> (blocks: [StorySummaryBlock], dates: [StorySummaryBulletDate]) {
         var output: [StorySummaryBlock] = []
         var dates: [StorySummaryBulletDate] = []
-        func labels(for point: String) -> [String] {
-            bulletDates.filter { entry in
-                splitShareItems(.bullet(shareShorthand(entry.text))).contains(.bullet(point))
-            }.flatMap(\.labels)
+        var datesByPart: [String: [StorySummaryBulletDate]] = [:]
+        for entry in bulletDates {
+            let parts = Set(splitShareItems(.bullet(shareShorthand(entry.text))).compactMap { block -> String? in
+                if case let .bullet(value) = block { return value }
+                return nil
+            })
+            for part in parts { datesByPart[part, default: []].append(entry) }
         }
         func parts(_ point: String) -> (String, String)? {
             guard let range = point.range(of: " — ") else { return nil }
@@ -366,8 +369,9 @@ public enum StorySummaryDocument {
         for block in practitionerBlocks(text, hasAbnormalLabs: hasAbnormalLabs) {
             if case let .heading(title, level) = block, level == 2 { section = title }
             guard case let .bullet(point) = block else { output.append(block); continue }
-            let pointLabels = labels(for: point)
-            let pointTemporal = bulletDates.first { entry in splitShareItems(.bullet(shareShorthand(entry.text))).contains(.bullet(point)) }?.temporal
+            let matchingDates = datesByPart[point] ?? []
+            let pointLabels = matchingDates.flatMap(\.labels)
+            let pointTemporal = matchingDates.first?.temporal
             if let last = output.last, case let .bullet(previous) = last,
                let old = parts(previous), let next = parts(point),
                old.0.caseInsensitiveCompare(next.0) == .orderedSame,
@@ -389,9 +393,10 @@ public enum StorySummaryDocument {
         if let heading = output.firstIndex(of: .heading("Comprehensive Health History", level: 2)) {
             let end = output[(heading + 1)...].firstIndex { if case .heading = $0 { return true }; return false } ?? output.endIndex
             let range = (heading + 1)..<end
+            let dateByText = Dictionary(dates.map { ($0.text, $0) }, uniquingKeysWith: { first, _ in first })
             let entries = output[range].enumerated().map { offset, block -> (Int, StorySummaryBlock, Int?) in
                 guard case let .bullet(text) = block,
-                      let label = dates.first(where: { $0.text == text })?.displayLabel(history: true),
+                      let label = dateByText[text]?.displayLabel(history: true),
                       let match = label.range(of: #"\b(?:19|20)\d{2}\b"#, options: .regularExpression),
                       let year = Int(label[match]) else { return (offset, block, nil) }
                 return (offset, block, year)

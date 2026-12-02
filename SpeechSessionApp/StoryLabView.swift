@@ -371,7 +371,12 @@ struct StoryLabView: View {
             .environmentObject(appModel.health)
             .environment(\.storyRouter, folderRouter)
         }
-        .task(id:auth.isSignedIn){if auth.isSignedIn {await model.flushCancellationRequests(auth:auth);await sharing.restore(auth:auth)}}
+        .task(id: auth.isSignedIn) {
+            guard auth.isSignedIn else { return }
+            async let restore: Void = sharing.restore(auth: auth)
+            await model.flushCancellationRequests(auth: auth)
+            await restore
+        }
         .sheet(isPresented:$showConversation){chatDrawer.task {await model.reconcile(auth:auth)}.storyLoadIn().presentationDetents([.large]).presentationDragIndicator(.visible)}
         .tint(StoryDesignTokens.action)
         .environmentObject(appModel.health)
@@ -842,7 +847,6 @@ struct StoryLabView: View {
             }
         }
         .sheet(item:$carePlanPDF) { item in StorySummaryPDFPreview(item:item) }
-        .task {await sharing.resumeWhenActive(auth:auth)}
     }
 
     private func shareCarePlan() {
@@ -1286,6 +1290,17 @@ private struct StoryFirstRecordCapture: View {
 }
 
 private struct StoryTemplateShareView:View {
+    private struct ReportInput: Equatable, Sendable {
+        let summary: StorySharedSummary?
+        let patientName: String
+    }
+    private struct PreparedReport: Sendable {
+        let input: ReportInput
+        let presentation: FounderSummaryPresentation
+        let datesByBlock: [Int: [String]]
+        let sourceRecordsByText: [String: Set<UUID>]
+    }
+
     @ObservedObject var home:HomeViewModel
     let records:[Session]
     let store:SessionStore
@@ -1295,6 +1310,8 @@ private struct StoryTemplateShareView:View {
     @EnvironmentObject private var auth:KindeAuthManager
     @Environment(\.dismiss) private var dismiss
     @State private var pdfPreview:StorySummaryPreviewItem?
+    @State private var preparedReport: PreparedReport?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let template=StorySummaryTemplate.practitioner
     private var hasRecords: Bool { home.sessions.contains { $0.capture?.isDraft != true } }
     var body:some View {
@@ -1304,8 +1321,9 @@ private struct StoryTemplateShareView:View {
         }
     }
     private var summaryContent: some View {
-            ScrollView {
-                VStack(alignment:.leading,spacing:20) {
+        let reportInput = ReportInput(summary: job.summary, patientName: job.patientName)
+        return ScrollView {
+                LazyVStack(alignment:.leading,spacing:20) {
                     VStack(alignment:.leading,spacing:6) {
                         Text(template.title).font(StoryDesignTokens.pageTitle).accessibilityAddTraits(.isHeader)
                         if job.summary != nil || hasRecords { TextField("Patient name",text:Binding(get:{job.patientName},set:{job.patientName=$0;job.nameEdited=true})).font(StoryDesignTokens.label)
@@ -1326,13 +1344,13 @@ private struct StoryTemplateShareView:View {
                             }
                         }
                     }
-                    if let summary=job.summary {
+                    if let summary=job.summary, let report=preparedReport,
+                       report.input.summary?.generatedAt == summary.generatedAt {
                         if job.generating || job.operationID != nil {
                             Text("Previously saved summary").font(StoryDesignTokens.section)
                         }
                         let abnormalLabs = (summary.labReadings ?? []).filter { $0.abnormalLabel != nil }
-                        let presentation = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: !abnormalLabs.isEmpty, patientName: job.patientName)
-                        let blocks = presentation.blocks
+                        let blocks = report.presentation.blocks
                         ForEach(Array(blocks.enumerated()),id:\.offset) {index,block in
                             switch block {
                             case let .heading(title,level):
@@ -1374,32 +1392,30 @@ private struct StoryTemplateShareView:View {
                                     Text("•").accessibilityHidden(true)
                                     VStack(alignment:.leading,spacing:4) {
                                         Text(StorySummaryDocument.displayNote(text,after:index > 0 ? blocks[index-1] : nil)).textSelection(.enabled)
-                                        let section=blocks.prefix(index).reversed().compactMap { block -> String? in
-                                            if case let .heading(title,level) = block, level == 2 {return title}
-                                            return nil
-                                        }.first
-                                        let dates=summary.dates(for:text,section:section,displayDates:presentation.dates)
+                                        let dates = report.datesByBlock[index] ?? []
                                         if !dates.isEmpty { Label(dates.joined(separator:" · "),systemImage:"calendar").font(StoryDesignTokens.caption).foregroundStyle(.secondary) }
-                                        sourceLinks(for: text, presentation: presentation, summary: summary)
+                                        sourceLinks(for: text, report: report)
                                     }
                                 }.font(StoryDesignTokens.body)
                             case let .paragraph(text):
                                 Text(text).font(StoryDesignTokens.body).textSelection(.enabled)
+                            case let .table(headers,rows) where headers == FounderSummaryPresentation.conditionHeaders && rows.allSatisfy({ $0.count == headers.count }):
+                                conditionTable(rows, report: report)
                             case let .table(headers,rows):
-                                VStack(alignment: .leading, spacing: 12) {
+                                LazyVStack(alignment: .leading, spacing: 12) {
                                     ForEach(rows.indices, id: \.self) { row in
                                         let cells = rows[row]
                                         VStack(alignment: .leading, spacing: 6) {
                                             if headers.first == "When", cells.count == 2 {
                                                 Text(cells[0]).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
                                                 Text(cells[1]).font(StoryDesignTokens.body)
-                                                sourceLinks(for: cells[1], presentation: presentation, summary: summary)
+                                                sourceLinks(for: cells[1], report: report)
                                             } else if cells.count >= 2 {
                                                 Text(cells[0]).font(StoryDesignTokens.label)
                                                 Text(cells[1]).font(StoryDesignTokens.body)
                                                 Text(cells.dropFirst(2).filter { $0 != "—" }.joined(separator: " · "))
                                                     .font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
-                                                sourceLinks(for: cells[0] + " — " + cells[1], presentation: presentation, summary: summary)
+                                                sourceLinks(for: cells[0] + " — " + cells[1], report: report)
                                             }
                                         }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                                         Divider()
@@ -1408,7 +1424,7 @@ private struct StoryTemplateShareView:View {
 
                             }
                         }
-                    } else if !job.restored && auth.isSignedIn {
+                    } else if job.summary != nil || (!job.restored && auth.isSignedIn) {
                         StoryLoadingPlaceholder(label:"Loading saved summary", rows: 3, layout: .summary)
                     } else if !job.generating && !hasRecords && job.operationID == nil {
                         VStack(alignment: .leading, spacing: 12) {
@@ -1435,8 +1451,8 @@ private struct StoryTemplateShareView:View {
                     }
                     .storyControlStyle(prominent: true)
                     .padding(.horizontal).padding(.vertical, 8)
-                } else if job.restored && job.summary == nil && !job.generating {
-                    Button { job.start(auth: auth, retryUnfinished: true) } label: {
+                } else if job.restored && job.summary == nil && !job.generating && job.operationID == nil {
+                    Button { job.start(auth: auth) } label: {
                         Text("Generate summary")
                             .font(StoryDesignTokens.label)
                             .foregroundStyle(StoryDesignTokens.onAction)
@@ -1471,19 +1487,107 @@ private struct StoryTemplateShareView:View {
                     Button {
                         if let summary = job.summary { preparePDF(summary) }
                     } label: { Label("Share PDF",systemImage:"square.and.arrow.up").labelStyle(.iconOnly) }
-                        .disabled(job.summary == nil || job.generating)
+                        .disabled(job.summary == nil)
                 }
             }
-            .onChange(of:job.summary?.generatedAt,initial:true){_,date in if let date {job.markViewed(date)}}
+            .task(id: reportInput) { await prepareReport(reportInput) }
+            .onChange(of:preparedReport?.input.summary?.generatedAt,initial:true){_,date in if let date {job.markViewed(date)}}
             .sheet(item:$pdfPreview) {item in
                 if item.share {HealthActivitySheet(urls:[item.url])} else {StorySummaryPDFPreview(item:item)}
             }
-            .task {await job.resumeWhenActive(auth: auth)}
             .onDisappear {job.savePatientName()}
     }
-    @ViewBuilder private func sourceLinks(for text: String, presentation: FounderSummaryPresentation, summary: StorySharedSummary) -> some View {
-        let ids = Set(presentation.sources[text] ?? [])
-        let recordIDs = Set(summary.evidence.filter { ids.contains($0.id) }.compactMap(\.recordID))
+    private func prepareReport(_ input: ReportInput) async {
+        guard let summary = input.summary else {
+            preparedReport = nil
+            return
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            let presentation = FounderSummaryPresentation(
+                summary: summary,
+                hasAbnormalLabs: (summary.labReadings ?? []).contains { $0.abnormalLabel != nil },
+                patientName: input.patientName
+            )
+            let recordByEvidence = Dictionary(summary.evidence.compactMap { evidence in
+                evidence.recordID.map { (evidence.id, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+            let sourceRecords = presentation.sources.mapValues { ids in Set(ids.compactMap { recordByEvidence[$0] }) }
+            let firstDateByText = Dictionary(presentation.dates.map { (StorySummaryDocument.shareShorthand($0.text), $0) },
+                                             uniquingKeysWith: { first, _ in first })
+            var section: String?
+            var datesByBlock: [Int: [String]] = [:]
+            for (index, block) in presentation.blocks.enumerated() {
+                switch block {
+                case let .heading(title, level) where level == 2: section = title
+                case let .bullet(text):
+                    let date = firstDateByText[text].map { [$0] } ?? []
+                    datesByBlock[index] = summary.dates(for: text, section: section, displayDates: date)
+                default: break
+                }
+            }
+            return PreparedReport(input: input, presentation: presentation, datesByBlock: datesByBlock,
+                                  sourceRecordsByText: sourceRecords)
+        }
+        let report = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        guard !Task.isCancelled else { return }
+        preparedReport = report
+    }
+
+    @ViewBuilder private func conditionTable(_ rows: [[String]], report: PreparedReport) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(row[0]).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
+                        Text(row[1]).font(StoryDesignTokens.body)
+                        if row[2] != "—" {
+                            Text("Care team").font(StoryDesignTokens.label)
+                            Text(row[2]).font(StoryDesignTokens.body)
+                        }
+                        sourceLinks(for: row[1], report: report)
+                    }
+                    Divider()
+                }
+            }
+            .textSelection(.enabled)
+        } else {
+            let dateWidth: CGFloat = 58
+            let careTeamWidth: CGFloat = 92
+            LazyVStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
+                    Text("When").frame(width: dateWidth, alignment: .leading)
+                    Text("Detail").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("Care team").frame(width: careTeamWidth, alignment: .leading)
+                }
+                .font(StoryDesignTokens.label)
+                Divider()
+                ForEach(rows.indices, id: \.self) { index in
+                    let row = rows[index]
+                    HStack(alignment: .top, spacing: 12) {
+                        Text(row[0]).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
+                            .frame(width: dateWidth, alignment: .leading)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row[1])
+                            sourceLinks(for: row[1], report: report)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Text(row[2]).frame(width: careTeamWidth, alignment: .leading)
+                    }
+                    Divider()
+                }
+            }
+            .font(StoryDesignTokens.body)
+            .textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder private func sourceLinks(for text: String, report: PreparedReport) -> some View {
+        let recordIDs = report.sourceRecordsByText[text] ?? []
         let sources = records.filter { recordIDs.contains($0.id) }
         if !sources.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
@@ -1686,24 +1790,53 @@ private struct SummaryStageFailure:Error {
                 id=try await store.addStoryMessage(role:"system",text:"Share template: "+template.rawValue,state:"queued");operationID=id
             }
             // Freeze the snapshot once. Relaunch/retry resumes the same stages and receipts.
-            let encoded=String(decoding:try JSONEncoder().encode(snapshot),as:UTF8.self)
-            let saved=try await store.storyRequestBody(id,proposed:encoded) ?? encoded
-            let frozen = try? JSONDecoder().decode(StorySummarySnapshot.self, from: Data(saved.utf8))
-            var current: [StoryEvidence]
-            if let frozen { current = frozen.evidence }
-            else { current = try JSONDecoder().decode([StoryEvidence].self, from: Data(saved.utf8)) }
+            let saved: String
+            if let existing = try await store.storyRequestBody(id) {
+                saved = existing
+            } else {
+                let encoded = try await Task.detached(priority: .userInitiated) { [snapshot] in
+                    String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+                }.value
+                try Task.checkCancellation()
+                saved = try await store.storyRequestBody(id, proposed: encoded) ?? encoded
+            }
+            let (frozen, evidence) = try await Task.detached(priority: .userInitiated) {
+                let data = Data(saved.utf8)
+                if let snapshot = try? JSONDecoder().decode(StorySummarySnapshot.self, from: data) {
+                    return (Optional(snapshot), snapshot.evidence)
+                }
+                return (Optional<StorySummarySnapshot>.none, try JSONDecoder().decode([StoryEvidence].self, from: data))
+            }.value
+            try Task.checkCancellation()
+            var current = evidence
             if let frozen, frozen.serviceWorkflowVersion == "summary-workflow-v1",let serviceTransport {
                 let serviceID=IncrementalRecordUpdate.stableID("service-summary:"+id.uuidString)
                 stageID=serviceID
-                let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
-                let sourceKey=SHA256.hash(data:try encoder.encode(frozen)).map{String(format:"%02x",$0)}.joined()
-                var proposed = ServiceSummaryRequest(id:serviceID,kind:"practitioner",target:"practitioner",sourceRevision:sourceKey,publicationRevision:id.uuidString,template:"practitioner",evidence:frozen.evidence,structuredLabs:!frozen.labs.isEmpty,patientName:frozen.patientName)
-                proposed.practitionerPolicy = "founder-v1"
-                proposed.processingTier = "luna-targeted-fast-v1"
-                let preparedFormatter = DateFormatter(); preparedFormatter.locale = Locale(identifier:"en_US_POSIX"); preparedFormatter.dateFormat = "yyyy-MM-dd"
-                proposed.preparedDate = preparedFormatter.string(from: Date())
+                let proposed = try await Task.detached(priority: .userInitiated) {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.sortedKeys]
+                    let sourceKey = SHA256.hash(data: try encoder.encode(frozen)).map { String(format: "%02x", $0) }.joined()
+                    var request = ServiceSummaryRequest(id: serviceID, kind: "practitioner", target: "practitioner",
+                                                        sourceRevision: sourceKey, publicationRevision: id.uuidString,
+                                                        template: "practitioner", evidence: frozen.evidence,
+                                                        structuredLabs: !frozen.labs.isEmpty, patientName: frozen.patientName)
+                    request.practitionerPolicy = "founder-v1"
+                    request.processingTier = "luna-targeted-fast-v1"
+                    let preparedFormatter = DateFormatter()
+                    preparedFormatter.locale = Locale(identifier: "en_US_POSIX")
+                    preparedFormatter.dateFormat = "yyyy-MM-dd"
+                    request.preparedDate = preparedFormatter.string(from: Date())
+                    return request
+                }.value
+                try Task.checkCancellation()
                 let request = try await store.prepareServiceSummary(proposed)
-                let value=try JSONSerialization.jsonObject(with:encoder.encode(request)) as! [String:Any]
+                let requestData = try await Task.detached(priority: .userInitiated) {
+                    let encoder = JSONEncoder()
+                    encoder.outputFormatting = [.sortedKeys]
+                    return try encoder.encode(request)
+                }.value
+                try Task.checkCancellation()
+                let value = try JSONSerialization.jsonObject(with: requestData) as! [String: Any]
                 generationStatus=Self.preparingLabel
                 let output=try await serviceTransport.summaryWorkflow(value, retryUnfinished: retryUnfinished) { [weak self] completed,total,activity in
                     let label="Preparing summary… \(completed)/\(total) · \(activity ?? "Preparing summary")"
@@ -1797,9 +1930,17 @@ private struct SummaryStageFailure:Error {
             if let failure=error as? StoryRequestHTTPFailure {code="http:\(failure.status)"}
             else if let failure=error as? SummaryStageFailure {code="stage:"+failure.state}
             else {let failure=error as NSError;code=failure.domain+":"+String(failure.code)}
-            UserDefaults.standard.set(["date":ISO8601DateFormatter().string(from:Date()),
-                                       "operationID":operationID?.uuidString ?? "", "stageID":stageID?.uuidString ?? "",
-                                       "code":code],forKey:"storyLab.lastSummaryFailure")
+            var diagnostic = ["date": ISO8601DateFormatter().string(from: Date()),
+                              "operationID": operationID?.uuidString ?? "", "stageID": stageID?.uuidString ?? "",
+                              "code": code]
+            let workflowError = error as NSError
+            if workflowError.domain == "SummaryWorkflow",
+               let reason = workflowError.userInfo["workflowReason"] as? String,
+               let safeReason = SummaryWorkflowFailureMessage.diagnosticReason(reason) {
+                diagnostic["workflowReason"] = safeReason
+                if let detail = workflowError.userInfo["incompleteDetail"] as? String { diagnostic["incompleteDetail"] = detail }
+            }
+            UserDefaults.standard.set(diagnostic, forKey: "storyLab.lastSummaryFailure")
             if let id=operationID,let message=try? await store.storyWorkspace().messages.first(where:{$0.id==id}),message.state=="cancelled" {
                 operationID=nil;self.error="Generation stopped. Your previous summary is still available."
             } else if let failure=error as? SummaryStageFailure, failure.state == "budget_exhausted" {
@@ -1822,7 +1963,9 @@ private struct SummaryStageFailure:Error {
                 } else {
                     if let id=operationID {try? await store.failStorySharedSummary(id)}
                     operationID=nil
-                    self.error="Your records or summary changed while this was being prepared. Your changes are safe. Generate a new summary to include them."
+                    self.error = summary == nil
+                        ? "Your records changed while the summary was being prepared. Generate a summary to include the current records."
+                        : "You’re viewing your last saved summary. Your records or summary changed during the latest attempt. Regenerate to include those changes."
                 }
             } else if error is StoryEditError || error is SummaryStageFailure {
                 self.error="The completed summary couldn’t be saved. Your previous summary is unchanged. Retry will use the saved work."

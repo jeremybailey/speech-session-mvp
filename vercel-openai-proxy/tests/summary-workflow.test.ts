@@ -3,9 +3,9 @@ import {newSummaryExecutionPolicy,summaryConcurrency,summaryReasoning} from '../
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import {readFile,writeFile} from 'node:fs/promises';
 import {Pool} from 'pg';
-import {validateSummaryInput,summaryPlan,admissionSummaryPlan,targetedLunaFast,summaryPayload,validatePoints,editorialRepairCandidate,applyEditorialRepair,summaryResult,SummaryInput,digest,confirmedSummaryProviderFailure} from '../api/_lib/summary-workflow';
+import {validateSummaryInput,summaryPlan,admissionSummaryPlan,targetedLunaFast,summaryPayload,validatePoints,editorialRepairCandidate,applyEditorialRepair,snapshotRepairCandidate,snapshotRepairPayload,applySnapshotRepair,checkedPractitionerPublication,summaryResult,Point,SummaryInput,digest,confirmedSummaryProviderFailure} from '../api/_lib/summary-workflow';
 import {submitSummary,advanceSummary,resumeSummary,summaryStatus,acknowledgeSummary,cancelSummary,cleanupSummaries,runSummary} from '../api/_lib/summary-workflow-store';
 import {database,claim,settle,transaction} from '../api/_lib/ledger';
 import {estimate,lunaFastPricingVersion,pricingVersion} from '../api/_lib/pricing';
@@ -153,22 +153,127 @@ test('durability, ownership, receipts, cancellation, expiry and uncertain calls 
   }
   const stopped=await summaryStatus(owner,bounded.id);assert.equal(stopped.state,'needs_attention');assert.equal(stopped.error_code,'invalid_summary_output');
   assert.equal((await setup.query("SELECT attempt FROM ai_summary_steps WHERE workflow_id=$1 AND key='audit:0'",[bounded.id])).rows[0].attempt,2);
-  await resumeSummary(owner,bounded.id,stopped.revision);assert.deepEqual(await advanceSummary(bounded.id),[]);
-  assert.equal((await setup.query('SELECT count(*) FROM ai_summary_children WHERE workflow_id=$1',[bounded.id])).rows[0].count,'5');
+  assert.equal((await resumeSummary(owner,bounded.id)).state,'needs_attention');
+  assert.equal((await resumeSummary(owner,bounded.id,stopped.revision)).state,'queued');
+  const [lastRetry]=await advanceSummary(bounded.id);assert.ok(lastRetry);assert.notEqual(lastRetry,auditJob);
+  await claim(lastRetry);await settle(lastRetry,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[omitted]}));
+  await advanceSummary(bounded.id);
+  const stillStopped=await summaryStatus(owner,bounded.id);assert.equal(stillStopped.state,'needs_attention');
+  assert.equal((await resumeSummary(owner,bounded.id,stillStopped.revision)).state,'needs_attention');
+  assert.deepEqual(await advanceSummary(bounded.id),[]);
+  assert.equal((await setup.query('SELECT count(*) FROM ai_summary_children WHERE workflow_id=$1',[bounded.id])).rows[0].count,'6');
   const saved=citationInput(),savedJob=await prepareAudit(saved);
   await claim(savedJob);await settle(savedJob,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[omitted]}));
-  // Reproduce a stopped pre-fix receipt at attempt 1, with checked work retained.
-  await setup.query("UPDATE ai_summary_steps SET attempt=1 WHERE workflow_id=$1 AND key='audit:0'",[saved.id]);
+  // Reproduce an audit that used up its automatic attempts, with checked work retained.
+  await setup.query("UPDATE ai_summary_steps SET attempt=2 WHERE workflow_id=$1 AND key='audit:0'",[saved.id]);
   await transaction(async db=>{await db.query("SELECT set_config('collectivecare.summary_execution_policy','baseline-three-v2',true)");await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='invalid_summary_output' WHERE id=$1",[saved.id]);});
   const savedStatus=await summaryStatus(owner,saved.id);
   assert.equal((await resumeSummary(owner,saved.id)).state,'needs_attention');
   await Promise.all([resumeSummary(owner,saved.id,savedStatus.revision),resumeSummary(owner,saved.id,savedStatus.revision)]);
-  assert.equal((await setup.query("SELECT attempt FROM ai_summary_steps WHERE workflow_id=$1 AND key='audit:0'",[saved.id])).rows[0].attempt,2);
+  assert.equal((await setup.query("SELECT attempt FROM ai_summary_steps WHERE workflow_id=$1 AND key='audit:0'",[saved.id])).rows[0].attempt,3);
   const repairJob=(await advanceSummary(saved.id))[0];assert.ok(repairJob);assert.notEqual(repairJob,savedJob);
   await claim(repairJob);await settle(repairJob,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[{...complete,historyIDs:[],coordinationIDs:[]}]}));
-  for(let i=0;i<3;i++)await runSummary(saved.id,async id=>{await claim(id);await settle(id,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[{...complete,historyIDs:[],coordinationIDs:[]}]}));return 1;});
+  for(let i=0;i<4;i++)await runSummary(saved.id,async id=>{await claim(id);await settle(id,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[{...complete,historyIDs:[],coordinationIDs:[]}]}));return 1;});
   assert.equal((await summaryStatus(owner,saved.id)).state,'completed');
   assert.equal((await setup.query("SELECT count(*) FROM ai_summary_steps WHERE workflow_id=$1 AND key IN ('draft:0','check:0') AND state='completed'",[saved.id])).rows[0].count,'2');
+
+  const cutoff=citationInput(),cutoffJob=await prepareAudit(cutoff);
+  await claim(cutoffJob);
+  await settle(cutoffJob,'incomplete',{input_tokens:100,output_tokens:16_000},undefined,'confirmed-cutoff',
+   {outputTokenLimit:16_000,providerStatus:'incomplete',incompleteReason:'max_output_tokens'});
+  await setup.query("UPDATE ai_summary_steps SET attempt=3 WHERE workflow_id=$1 AND key='audit:0'",[cutoff.id]);
+  await advanceSummary(cutoff.id);
+  const cutoffStatus=await summaryStatus(owner,cutoff.id);
+  assert.equal(cutoffStatus.state,'needs_attention');
+  assert.equal((await resumeSummary(owner,cutoff.id)).state,'needs_attention');
+  await Promise.all([resumeSummary(owner,cutoff.id,cutoffStatus.revision),resumeSummary(owner,cutoff.id,cutoffStatus.revision)]);
+  const [expandedJob]=await advanceSummary(cutoff.id);
+  assert.ok(expandedJob);assert.notEqual(expandedJob,cutoffJob);
+  const expanded=await claim(expandedJob);
+  assert.equal(expanded?.payload.summaryOutputRecovery,true);
+  assert.ok(BigInt(expanded!.reserve_nusd)>BigInt((await setup.query('SELECT reserve_nusd FROM ai_jobs WHERE id=$1',[cutoffJob])).rows[0].reserve_nusd));
+  assert.equal((await summaryStatus(owner,cutoff.id)).completed,2);
+  await settle(expandedJob,'completed',{input_tokens:100,output_tokens:17_000},JSON.stringify({points:[{...complete,historyIDs:[],coordinationIDs:[]}]}));
+  for(let i=0;i<4;i++)await runSummary(cutoff.id,async id=>{await claim(id);await settle(id,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[{...complete,historyIDs:[],coordinationIDs:[]}]}));return 1;});
+  assert.equal((await summaryStatus(owner,cutoff.id)).state,'completed');
+
+  // A rejected final editorial pass can publish the accepted synthesis under
+  // the same workflow after an explicit retry, without admitting a paid child.
+  const publicationFallback=citationInput(),sourceAudit=await prepareAudit(publicationFallback);
+  const audited={...complete,historyIDs:[],coordinationIDs:[]};
+  const parallelAccount={...audited,text:'Pelvic symptoms — earlier weakness',citationIDs:['1002']};
+  await claim(sourceAudit);
+  await settle(sourceAudit,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[audited,parallelAccount]}));
+  const finishSynthesis=async(id:string)=>{
+   const [job]=await advanceSummary(id);
+   await claim(job);await settle(job,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[audited]}));
+  };
+  await finishSynthesis(publicationFallback.id);
+  const [publicationJob]=await advanceSummary(publicationFallback.id);assert.ok(publicationJob);
+  await claim(publicationJob);
+  await settle(publicationJob,'completed',{input_tokens:10,output_tokens:50},
+   JSON.stringify({points:[{...audited,citationIDs:['unverified-source']}]}));
+  await setup.query("UPDATE ai_summary_steps SET attempt=4 WHERE workflow_id=$1 AND key='final:publish:check'",[publicationFallback.id]);
+  await transaction(async db=>{
+   const {rows:[workflow]}=await db.query('SELECT execution_policy FROM ai_summary_workflows WHERE id=$1',[publicationFallback.id]);
+   await db.query("SELECT set_config('collectivecare.summary_execution_policy',$1,true)",[workflow.execution_policy]);
+   await db.query("UPDATE ai_summary_workflows SET state='needs_attention',error_code='invalid_summary_output' WHERE id=$1",[publicationFallback.id]);
+  });
+  const parked=await summaryStatus(owner,publicationFallback.id);
+  assert.equal(parked.state,'needs_attention');assert.equal(parked.completed,4);
+  assert.equal((await resumeSummary(owner,publicationFallback.id)).state,'needs_attention');
+  const recovery=await Promise.all([resumeSummary(owner,publicationFallback.id,parked.revision),resumeSummary(owner,publicationFallback.id,parked.revision)]);
+  assert.ok(recovery.every(response=>response.state==='completed'));
+  const published=await summaryStatus(owner,publicationFallback.id);
+  assert.equal(published.calls,parked.calls);assert.equal(published.completed,5);
+  assert.deepEqual(JSON.parse(published.output).citationIDs,['1001','1002']);
+  assert.ok(!published.output.includes('unverified-source'));
+  assert.deepEqual(JSON.parse(published.output).points.map((item:Point)=>item.text),[audited.text]);
+  await acknowledgeSummary(owner,publicationFallback.id,digest(published.output));
+
+  const futurePublication=citationInput(),futureAudit=await prepareAudit(futurePublication);
+  await claim(futureAudit);
+  await settle(futureAudit,'completed',{input_tokens:10,output_tokens:50},JSON.stringify({points:[audited]}));
+  await finishSynthesis(futurePublication.id);
+  const [futureFinal]=await advanceSummary(futurePublication.id);
+  await claim(futureFinal);
+  await settle(futureFinal,'completed',{input_tokens:10,output_tokens:50},'{}');
+  await setup.query("UPDATE ai_summary_steps SET attempt=3 WHERE workflow_id=$1 AND key='final:publish:check'",[futurePublication.id]);
+  await advanceSummary(futurePublication.id);
+  const futureResult=await summaryStatus(owner,futurePublication.id);
+  assert.equal(futureResult.state,'completed');
+  assert.deepEqual(JSON.parse(futureResult.output).citationIDs,['1001','1002']);
+
+  const automatic=citationInput(),firstAutomatic=await prepareAudit(automatic);
+  await claim(firstAutomatic);
+  await settle(firstAutomatic,'incomplete',{input_tokens:100,output_tokens:16_000},undefined,'initial-cutoff',
+   {outputTokenLimit:16_000,providerStatus:'incomplete',incompleteReason:'max_output_tokens'});
+  await advanceSummary(automatic.id);
+  assert.equal((await summaryStatus(owner,automatic.id)).state,'retry_scheduled');
+  await setup.query("UPDATE ai_summary_workflows SET retry_at=now() WHERE id=$1",[automatic.id]);
+  const [secondAutomatic]=await advanceSummary(automatic.id);
+  assert.equal((await claim(secondAutomatic))?.payload.summaryOutputRecovery,true);
+  await settle(secondAutomatic,'incomplete',{input_tokens:100,output_tokens:32_000},undefined,'expanded-cutoff',
+   {outputTokenLimit:32_000,providerStatus:'incomplete',incompleteReason:'max_output_tokens'});
+  await advanceSummary(automatic.id);
+  const afterExpansion=await summaryStatus(owner,automatic.id);
+  assert.equal(afterExpansion.state,'needs_attention');
+  assert.equal((await resumeSummary(owner,automatic.id,afterExpansion.revision)).state,'needs_attention');
+
+  const filtered=citationInput(),filteredJob=await prepareAudit(filtered);
+  await claim(filteredJob);
+  await settle(filteredJob,'incomplete',{input_tokens:100,output_tokens:50},'synthetic partial response','filtered-response',
+   {outputTokenLimit:16_000,providerStatus:'incomplete',incompleteReason:'content_filter'});
+  await advanceSummary(filtered.id);
+  const filteredStatus=await summaryStatus(owner,filtered.id);
+  assert.equal(filteredStatus.state,'needs_attention');
+  const filteredRetry=await resumeSummary(owner,filtered.id,filteredStatus.revision);
+  assert.equal(filteredRetry.state,'needs_attention');
+  assert.ok('incompleteSteps' in filteredRetry);
+  assert.deepEqual(JSON.parse(JSON.stringify(filteredRetry.incompleteSteps)),[
+   {stage:'audit',providerStatus:'incomplete',incompleteReason:'content_filter',outputTokenLimit:16_000}
+  ]);
+  assert.deepEqual(await advanceSummary(filtered.id),[]);
   }
   const expired=input();await submitSummary(owner,expired);await advanceSummary(expired.id);await setup.query("UPDATE ai_summary_workflows SET expires_at=now()-interval '1 second' WHERE id=$1",[expired.id]);await cleanupSummaries();assert.equal((await summaryStatus(owner,expired.id)).state,'expired');
   const attention=input();await submitSummary(owner,attention);const [bad]=await advanceSummary(attention.id);await claim(bad);await settle(bad,'completed',{input_tokens:10,output_tokens:20},'{}');await advanceSummary(attention.id);
@@ -723,4 +828,59 @@ test('audit reference mismatch permits bounded repair but never validates the mi
  const payload=summaryPayload(p,step,outputs,2);
  assert.match(payload.instructions,/CHECKLIST REFERENCE MAP/);
  assert.match(payload.instructions,/sourceIDs.*1002/);
+});
+
+test('both publication paths use a concise, cited handoff across overlapping records',async()=>{
+ const evidence=[
+  {id:'1001',text:'March 2026: wrist pain while typing. April 2026: wrist pain recurred; cause uncertain.'},
+  {id:'1002',text:'April 2026: typing limited by recurrent wrist discomfort of unclear origin. Alex Morgan, OT, assessed the wrist and agreed to an ergonomic review.'}
+ ];
+ const p:SummaryInput={...input('practitioner'),pipeline:'compact-v2',practitionerPolicy:'founder-v1',preparedDate:'2026-05-01',evidence};
+ const plan=summaryPlan(p),final=plan.at(-1)!,synthesis=plan.at(-2)!;
+ const make=(heading:string,text:string,citationIDs:string[]):Point=>({heading,text,citationIDs,topic:null,recipient:null,stance:null,subjectCitation:null,responseCitation:null,visitSection:null,conditionGroup:'Wrist symptoms',careStatus:null,timeLabel:null,historyIDs:[],coordinationIDs:[]});
+ const snapshot=make('Clinical Snapshot','Wrist pain — recurrent in April, limiting typing, cause uncertain',['1001','1002']);
+ snapshot.temporal={role:'ongoing',start:'2026-04',end:null,approximate:false,sourceQuote:'April 2026: typing limited by recurrent wrist discomfort of unclear origin.',citationIDs:['1002']};
+ const history=make('Condition-Specific Summary','Wrist symptoms — March episode followed by April recurrence',['1001']);
+ const provider={...make('Care Coordination Summary','Alex Morgan, OT — occupational therapist for wrist symptoms',['1002']),conditionGroup:null};
+ const action={...make('Care Plan & Interventions','Ergonomic review — agreed with Alex Morgan, OT',['1002']),careStatus:'Active'};
+ const audits=[make('Clinical Snapshot','Wrist symptoms — recurrent pain with typing',['1001']),make('Clinical Snapshot','Typing tolerance — limited by recurring wrist discomfort',['1002']),history,provider,action];
+ const outputs:Record<string,Point[]>={'audit:0':audits};
+ assert.equal(checkedPractitionerPublication(p,plan,final,outputs),undefined);
+ const edited=[snapshot,history,{...provider,coordinationIDs:['coordination:0']},action];
+ const accept=(step:typeof final,points:Point[])=>validatePoints(JSON.stringify({points}),p,step,outputs);
+ assert.throws(()=>accept(synthesis,[...edited,...Array(13).fill(snapshot)]));
+ outputs[synthesis.key]=accept(synthesis,edited);
+ const normal=accept(final,edited);
+ assert.throws(()=>accept(final,[{...snapshot,citationIDs:['unverified']}]));
+ const recovered=checkedPractitionerPublication(p,plan,final,outputs);
+ assert.deepEqual(recovered,normal);
+ for(const [name,points] of [['normal',normal],['recovery',recovered!]] as const){
+  const result=summaryResult(p,plan,{...outputs,[final.key]:points});
+  assert.deepEqual(result.points.filter(point=>point.heading==='Clinical Snapshot'),[snapshot]);
+  if(process.env.SUMMARY_PDF_FIXTURE_DIR)await writeFile(process.env.SUMMARY_PDF_FIXTURE_DIR+'/'+name+'.json',JSON.stringify({result,evidence}));
+ }
+});
+
+test('targeted final repair restores audited history and validates the merged report',()=>{
+ const p:SummaryInput={...input('practitioner'),pipeline:'compact-v2',practitionerPolicy:'founder-v1',preparedDate:'2026-12-01',evidence:[{id:'1001',text:'March wrist pain recurred in April'},{id:'1002',text:'April wrist pain limits typing'}]};
+ const plan=summaryPlan(p),step=plan.at(-1)!;
+ const current:Point={...point,text:'Wrist pain — limits typing',heading:'Clinical Snapshot',citationIDs:['1002'],subjectCitation:null,responseCitation:null,conditionGroup:'Wrist',careStatus:null,timeLabel:null,historyIDs:[],coordinationIDs:[]};
+ const history={...current,heading:'Comprehensive Health History',text:'Wrist pain — initial March episode',citationIDs:['1001']};
+ const output={'audit:0':[history,current],[step.dependencies[0]]:[history,current]};
+ const wrong={...current,heading:'Condition-Specific Summary',historyIDs:['history:0']};
+ const saved=JSON.stringify({points:[...Array(25).fill(current),wrong]});
+ const repair=snapshotRepairCandidate(saved,p,step,output)!;
+ assert.equal(repair.retained.length,2);
+ assert.deepEqual(repair.retained.find(r=>r.heading===history.heading)?.citationIDs,['1001']);
+ assert.deepEqual(repair.retained.find(r=>r.heading===wrong.heading)?.historyIDs,[]);
+ assert.equal(JSON.parse(snapshotRepairPayload(p,step,output,5,repair).input).snapshot.length,25);
+ const edit={snapshot:[{text:current.text,primary:0,conditionGroup:'Hand function'}],placements:Object.fromEntries(repair.snapshot.map((_,i)=>[i,'snapshot:0']))};
+ const points=applySnapshotRepair(JSON.stringify(edit),repair,p,step,output);
+ assert.equal(points.length,3);
+ assert.equal(points[0].conditionGroup,'Hand function');
+ const punctuation={...edit,snapshot:[{text:'Wrist pain — recurrent; typing limited',primary:0}]};
+ assert.equal(applySnapshotRepair(JSON.stringify(punctuation),repair,p,step,output)[0].text,'Wrist pain — recurrent, typing limited');
+ assert.deepEqual(points[0].citationIDs,['1002']);
+ assert.throws(()=>applySnapshotRepair(JSON.stringify({...edit,placements:{...edit.placements,0:'retained:99'}}),repair,p,step,output));
+ assert.throws(()=>applySnapshotRepair(JSON.stringify({...edit,snapshot:Array(13).fill(edit.snapshot[0])}),repair,p,step,output));
 });

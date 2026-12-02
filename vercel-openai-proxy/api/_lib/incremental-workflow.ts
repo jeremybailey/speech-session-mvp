@@ -63,7 +63,18 @@ export async function runRecordUnit(id:string){
    const payload:Payload=current.phase==='overview'||current.phase==='overview-verify'
     ?snapshotPayload(current.source.snapshot,identity,current.phase==='overview-verify'?current.candidate:undefined)
     :current.phase==='extract'?extractionPayload(current.source,identity,current.source.repair):verificationPayload(current.source,current.candidate,identity);
-   const receipt=await submitWithinTransaction(db,current.owner,payload,undefined,'gpt-6-luna','medium');
+   const useFast=process.env.AI_RECORD_EXTRACTION_LUNA_FAST==='true'
+    &&current.phase==='extract'&&current.attempts===0&&!current.source.repair;
+   const submit=(tier:'default'|'fast')=>submitWithinTransaction(
+    db,current.owner,payload,undefined,'gpt-6-luna','medium',undefined,undefined,tier);
+   let receipt;
+   try { receipt=await submit(useFast?'fast':'default'); }
+   catch(error) {
+    // The ledger checks available budget before reserving or creating a job.
+    // Preserve extraction when only the standard reservation fits.
+    if(!useFast||(error as Error).message!=='budget_exhausted')throw error;
+    receipt=await submit('default');
+   }
    await db.query("UPDATE ai_record_units SET job_id=$2,attempts=attempts+1,state='running' WHERE id=$1",[id,receipt.id]);
   });}catch(error){
    if(['budget_exhausted','budget_unavailable','model_unavailable'].includes((error as Error).message)){

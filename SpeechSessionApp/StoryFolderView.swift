@@ -52,7 +52,9 @@ struct StoryFolderDestination: View {
     let summaries: () -> AnyView
     let carePlan: () -> AnyView
     var body: some View {
-        if case .record(let id) = route,
+        if route == .summaries || route == .carePlan {
+            destination
+        } else if case .record(let id) = route,
            let record = health.snapshot.sessions.first(where: { $0.id == id }) ?? home.sessions.first(where: { $0.id == id }) {
             SessionDetailView(session: record, store: store, home: home)
         } else if !health.hasLoaded {

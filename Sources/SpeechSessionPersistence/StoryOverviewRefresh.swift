@@ -97,12 +97,25 @@ public struct ServiceSummaryRequest: Codable, Sendable {
 
 
 public enum SummaryWorkflowFailureMessage {
+    public static func diagnosticReason(_ reason: String) -> String? {
+        switch reason {
+        case "needs_attention", "provider_failed", "provider_outcome_unknown", "missing_provider_result",
+             "incomplete", "invalid_summary_output", "unsupported_summary", "workflow_limit",
+             "budget_exhausted", "expired", "cancelled", "superseded":
+            return reason
+        default:
+            return nil
+        }
+    }
+
     public static func keepsUnfinishedWork(reason: String) -> Bool {
         !["expired", "cancelled", "superseded"].contains(reason)
     }
 
     public static func message(reason: String) -> String {
         switch reason {
+        case "incomplete":
+            return "The service returned an incomplete response. Tap Retry unfinished summary to check the saved attempt. Your previous summary is still available."
         case "provider_failed":
             return "The summary service couldn’t finish this time. Your progress is saved. Tap Retry to continue the unfinished work. Your saved summary is unchanged."
         case "provider_outcome_unknown":

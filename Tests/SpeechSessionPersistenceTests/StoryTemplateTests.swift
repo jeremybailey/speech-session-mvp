@@ -31,6 +31,34 @@ final class StoryTemplateTests:XCTestCase {
         XCTAssertNil(template.validatedServiceHandoff(text+"\n\nUnstructured advice paragraph.",preservedCheckedWording:true))
     }
 
+    func testLongCheckedServiceHandoffPublishesAndReopensFromTheSameAttempt() async throws {
+        let template = StorySummaryTemplate.practitioner
+        let bullets = (1...405).map { "- Concern \($0) — documented improvement with treatment and continued follow-up for residual symptoms" }
+        let text = template.sections.enumerated().map { index, heading in
+            "## " + heading + (index == 0 ? "\n" + bullets.joined(separator: "\n") : "")
+        }.joined(separator: "\n\n")
+        XCTAssertGreaterThan(text.utf8.count, 33_594)
+        XCTAssertEqual(template.validatedText(text), text)
+        XCTAssertNotNil(template.validatedServiceHandoff(text, preservedCheckedWording: false))
+        XCTAssertEqual(template.validatedServiceHandoff(text, preservedCheckedWording: true), text)
+        XCTAssertNil(template.validatedServiceHandoff(text + "\n\nUnstructured paragraph.", preservedCheckedWording: true))
+
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let store = try SessionStore(storageDirectory: path)
+        var frozen = try await store.storySummarySnapshot()
+        frozen.serviceWorkflowVersion = "summary-workflow-v1"
+        let attempt = try await store.addStoryMessage(role: "system", text: "Share template: practitioner-v1", state: "queued")
+        var summary = StorySharedSummary(templateID: template.rawValue, text: text, evidence: [])
+        summary.practitionerPolicy = "founder-v1"
+        try await store.completeStorySharedSummary(attempt, summary: summary, expectedSnapshot: frozen)
+
+        let reopened = try SessionStore(storageDirectory: path)
+        let workspace = try await reopened.storyWorkspace()
+        XCTAssertEqual(workspace.sharedSummary?.text, text)
+        XCTAssertEqual(workspace.messages.first { $0.id == attempt }?.state, "completed")
+    }
+
     func testHandoffRetainsDistinctConcisePointsBeyondTwoHundredWords() {
         let template = StorySummaryTemplate.practitioner
         let raw = template.sections.enumerated().map { index, heading in

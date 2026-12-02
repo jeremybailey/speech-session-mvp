@@ -515,14 +515,11 @@ extension OpenAIChatTransport {
             }
             submitted = try await exchange(statusURL,"PUT",JSONSerialization.data(withJSONObject:["operation":"complete","hash":hash,"count":count]))
         } else { submitted = try await exchange(base,"POST",body) }
-        if submitted["state"] as? String == "needs_attention" {
-            if retryUnfinished {
-                let checkpoint = try await exchange(statusURL, "GET")
-                if let revision = checkpoint["revision"] as? Int {
-                    _ = try await exchange(statusURL, "POST", JSONSerialization.data(withJSONObject: ["expectedRevision": revision]))
-                }
-            } else { _ = try await exchange(statusURL, "POST") }
+        if submitted["state"] as? String == "needs_attention", !retryUnfinished {
+            _ = try await exchange(statusURL, "POST")
         }
+        var incompleteDetail: String?
+        var canRequestRetry = retryUnfinished
         while true {
             try Task.checkCancellation()
             // iOS need not run this loop for the service to progress.
@@ -536,16 +533,44 @@ extension OpenAIChatTransport {
                total > 0, completed >= 0, completed <= total {
                 await onProgress?(completed,total,status["activity"] as? String)
             }
-            switch status["state"] as? String {
+            let state = status["state"] as? String ?? ""
+            switch state {
             case "completed":
                 guard let output=status["output"] as? String,let hash=status["digest"] as? String,
                       SHA256.hash(data:Data(output.utf8)).map({String(format:"%02x",$0)}).joined()==hash else {throw URLError(.cannotParseResponse)}
                 let receipt=DurableResultReceipt(jobID:id,output:output,expiresAt:Date().addingTimeInterval(7*86400))
                 try receipt.save(key:receiptKey)
                 return try await acknowledge(receipt)
+            case "needs_attention" where canRequestRetry:
+                canRequestRetry = false
+                if let revision = status["revision"] as? Int {
+                    let retry = try await exchange(statusURL, "POST", JSONSerialization.data(withJSONObject: ["expectedRevision": revision]))
+                    if retry["state"] as? String == "needs_attention", let steps = retry["incompleteSteps"] as? [[String: Any]] {
+                        incompleteDetail = steps.compactMap { step in
+                            guard let stage = step["stage"] as? String, ["draft","check","merge","audit","final"].contains(stage) else { return nil }
+                            let reason = step["incompleteReason"] as? String
+                            if reason == "max_output_tokens", let limit = step["outputTokenLimit"] as? Int, (1...64000).contains(limit) {
+                                return "The " + stage + " step reached its " + String(limit) + "-token output limit."
+                            }
+                            if reason == "content_filter" { return "The service stopped the " + stage + " step during content filtering." }
+                            if let status = step["providerHTTPStatus"] as? Int, (400...599).contains(status) {
+                                return "The service returned HTTP " + String(status) + " during the " + stage + " step."
+                            }
+                            return "The service returned an incomplete response during the " + stage + " step."
+                        }.first
+                    }
+                    continue
+                }
+                fallthrough
             case "needs_attention","cancelled","superseded","expired":
-                let reason=status["error_code"] as? String ?? status["state"] as? String ?? "unavailable"
-                throw NSError(domain:"SummaryWorkflow",code:409,userInfo:["workflowState":status["state"] as? String ?? "needs_attention", "workflowReason":reason, NSLocalizedDescriptionKey: SummaryWorkflowFailureMessage.message(reason: reason)])
+                let reason = state == "needs_attention" ? (status["error_code"] as? String ?? state) : state
+                var info: [String: Any] = ["workflowState": state, "workflowReason": reason,
+                                            NSLocalizedDescriptionKey: SummaryWorkflowFailureMessage.message(reason: reason)]
+                if reason == "incomplete", let incompleteDetail {
+                    info["incompleteDetail"] = incompleteDetail
+                    info[NSLocalizedDescriptionKey] = incompleteDetail + " Your progress and previous summary are saved."
+                }
+                throw NSError(domain:"SummaryWorkflow",code:409,userInfo:info)
             default: break
             }
             try await Task.sleep(nanoseconds:2_000_000_000)
