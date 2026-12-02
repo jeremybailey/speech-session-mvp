@@ -1218,3 +1218,40 @@ public enum SummaryCommitError: LocalizedError {
         }
     }
 }
+
+extension SessionStore {
+    // A replacement or cleared history receives fresh scopes, even for the same account.
+    public func watchCaptureScope(accountKey: UUID) throws -> UUID {
+        let file = storageDirectory.appendingPathComponent(".watch-scope-" + accountKey.uuidString)
+        if FileManager.default.fileExists(atPath: file.path) {
+            return try JSONDecoder().decode(UUID.self, from: Data(contentsOf: file))
+        }
+        let scope = UUID()
+        try JSONEncoder().encode(scope).write(to: file, options: .atomic)
+        return scope
+    }
+
+    /// The Watch capture ID identifies both the private draft and its single original source.
+    public func importWatchRecording(id: UUID, date: Date, duration: TimeInterval, audio: URL,
+                                     accountKey: UUID, expectedScope: UUID) throws {
+        guard try watchCaptureScope(accountKey: accountKey) == expectedScope else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        guard try !loadAll().contains(where: { $0.id == id }) else { return }
+        let sources = SessionSourceStore(storageDirectory: storageDirectory)
+        let asset = SessionSourceAsset(id: id, kind: .audio, relativePath: "watch.caf", displayName: "Watch recording", createdAt: date)
+        let destination = sources.url(for: asset, sessionID: id)
+        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: destination.path) {
+            let temporary = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            try FileManager.default.copyItem(at: audio, to: temporary)
+            try FileManager.default.moveItem(at: temporary, to: destination)
+        }
+        var draft = Session(id: id, date: date, transcript: "", title: "Watch recording", sourceAssets: [asset])
+        draft.capture = RecordCapture()
+        draft.capture?.patientTitle = "Watch recording"
+        draft.capture?.duration = duration
+        try upsert(draft)
+    }
+}

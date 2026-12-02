@@ -208,6 +208,7 @@ private struct SettingsDataTransferView: View {
             do {
                 let previousReminderIDs = health.snapshot.preferences.filter(\.reminderEnabled).map(\.id)
                 try await store.replaceWithImportedData(prepared,selecting:selectedImportRecords)
+                NotificationCenter.default.post(name: .watchHistoryChanged, object: nil)
                 // The replaced person's reminders must not remain on this phone.
                 UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: previousReminderIDs)
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: previousReminderIDs)
@@ -258,6 +259,7 @@ struct SettingsView: View {
             do {
                 let ids = health.snapshot.preferences.filter(\.reminderEnabled).map(\.id)
                 try await store.clearLocalStoryHistory()
+                NotificationCenter.default.post(name: .watchHistoryChanged, object: nil)
                 UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
                 for key in ["speechSession.pendingSummaryJob", "speechSession.globalSummaryJSON", "speechSession.globalSummaryBackend", "speechSession.globalSummaryFingerprint", "storyLab.lastViewedPractitionerSummary"] {

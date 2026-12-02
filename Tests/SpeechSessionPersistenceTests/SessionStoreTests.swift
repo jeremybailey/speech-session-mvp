@@ -1,4 +1,5 @@
 import XCTest
+import AVFoundation
 import SpeechSessionPersistence
 
 final class SessionStoreTests: XCTestCase {
@@ -16,6 +17,66 @@ final class SessionStoreTests: XCTestCase {
             try? FileManager.default.removeItem(at: tempDir)
         }
         try await super.tearDown()
+    }
+
+    func testWatchRecordingRedeliveryPreservesOriginalAndReviewedDraftAfterRestart() async throws {
+        let store = try SessionStore(storageDirectory: tempDir, sqliteEnabled: true)
+        let account = UUID()
+        let scope = try await store.watchCaptureScope(accountKey: account)
+        let source = tempDir.appendingPathComponent("fixture.caf")
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
+        do {
+            let file = try AVAudioFile(forWriting: source, settings: format.settings)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
+            buffer.frameLength = 16000
+            buffer.floatChannelData?[0].initialize(repeating: 0, count: 16000)
+            try file.write(from: buffer)
+        }
+        let id = UUID()
+        let date = Date(timeIntervalSince1970: 1700000000)
+        try await store.importWatchRecording(id: id, date: date, duration: 1, audio: source, accountKey: account, expectedScope: scope)
+        try await store.checkpointCapture(id: id, asset: id, text: "Synthetic test", publish: false)
+        try FileManager.default.removeItem(at: source)
+        let reopened = try SessionStore(storageDirectory: tempDir, sqliteEnabled: true)
+        try await reopened.importWatchRecording(id: id, date: date, duration: 1, audio: source, accountKey: account, expectedScope: scope)
+        let records = try await reopened.loadAll()
+        XCTAssertEqual(records.count, 1)
+        let draft = try XCTUnwrap(records.first)
+        XCTAssertEqual(draft.capture?.isDraft, true)
+        XCTAssertEqual(draft.capture?.textByAsset[id], "Synthetic test")
+        XCTAssertEqual(draft.capture?.duration, 1)
+        XCTAssertEqual(draft.date, date)
+        let asset = try XCTUnwrap(draft.sourceAssets?.first)
+        let url = SessionSourceStore(storageDirectory: tempDir).url(for: asset, sessionID: id)
+        XCTAssertEqual(try AVAudioFile(forReading: url).length, 16000)
+        let otherAccount = UUID()
+        do {
+            try await reopened.importWatchRecording(id: id, date: date, duration: 1, audio: url,
+                                                    accountKey: otherAccount, expectedScope: scope)
+            XCTFail("A different account must reject the original scope")
+        } catch { XCTAssertEqual((error as NSError).code, CocoaError.fileReadNoPermission.rawValue) }
+        try await reopened.clearLocalStoryHistory()
+        let replacedScope = try await reopened.watchCaptureScope(accountKey: account)
+        XCTAssertNotEqual(scope, replacedScope)
+        do {
+            try await reopened.importWatchRecording(id: id, date: date, duration: 1, audio: url,
+                                                    accountKey: account, expectedScope: scope)
+            XCTFail("A replaced history must reject the original scope")
+        } catch { XCTAssertEqual((error as NSError).code, CocoaError.fileReadNoPermission.rawValue) }
+    }
+
+    func testWatchRecordingMissingFileLeavesNoDraft() async throws {
+        let store = try SessionStore(storageDirectory: tempDir)
+        let account = UUID()
+        let scope = try await store.watchCaptureScope(accountKey: account)
+        do {
+            try await store.importWatchRecording(id: UUID(), date: Date(), duration: 1,
+                                                 audio: tempDir.appendingPathComponent("missing.caf"), accountKey: account, expectedScope: scope)
+            XCTFail("Missing audio should fail import")
+        } catch {
+            let records = try await store.loadAll()
+            XCTAssertTrue(records.isEmpty)
+        }
     }
 
     func testLoadAll_missingFile_returnsEmpty() async throws {

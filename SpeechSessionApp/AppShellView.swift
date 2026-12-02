@@ -16,6 +16,11 @@ struct AppShellView: View {
         return false
         #endif
     }
+    private var watchOwner: String? {
+        guard kindeAuth.isSignedIn, agreement.acceptedOwner == kindeAuth.accountID else { return nil }
+        return agreement.acceptedOwner
+    }
+
     var body: some View {
         Group {
             if storyFixture {
@@ -32,6 +37,12 @@ struct AppShellView: View {
             } else {
                 IntroAgreementView(state: agreement, auth: kindeAuth)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .watchHistoryChanged)) { _ in
+            WatchInbox.shared.configure(owner: watchOwner, model: appModel, auth: kindeAuth)
+        }
+        .onChange(of: watchOwner, initial: true) { _, owner in
+            WatchInbox.shared.configure(owner: owner, model: appModel, auth: kindeAuth)
         }
         .environmentObject(kindeAuth)
         .font(StoryDesignTokens.body)
@@ -68,6 +79,7 @@ struct AppShellView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active else { return }
+            WatchInbox.shared.configure(owner: watchOwner, model: appModel, auth: kindeAuth)
             Task { await kindeAuth.refreshSessionIfNeeded() }
             Task {
                 await appModel.handleLiveActivityStopIfNeeded()

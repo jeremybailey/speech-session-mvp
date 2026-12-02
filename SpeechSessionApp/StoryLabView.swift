@@ -332,11 +332,24 @@ struct StoryLabView: View {
     @State private var progressEventID=UUID()
     @StateObject private var folderRouter = StoryFolderRouter()
     init(appModel:AppModel){self.appModel=appModel;_sharing=StateObject(wrappedValue:StorySummaryGeneration(store:appModel.store));_model=StateObject(wrappedValue:StoryLabModel(store:appModel.store))}
+    @ObservedObject private var watchInbox = WatchInbox.shared
     @State private var homeHasAppeared = false
     private var day:String {Calendar.current.startOfDay(for:Date()).formatted(.iso8601)}
     var body:some View {
         NavigationStack(path: $folderRouter.path) {
             HomeView(home:appModel.home,recording:appModel.recording,store:appModel.store,storyRecords:true,storyNarrative:model.didLoadStory ? model.narrative : nil,retryStoryLoad:model.initialStoryLoadFailed ? {Task {await model.reload()}} : nil,storyBusy:model.busy || model.refreshingNarrative,summaryStatus:sharing.homeStatus,summaryDrawer:{AnyView(StoryTemplateShareView(home:appModel.home,records:model.records,store:appModel.store,job:sharing))},askStory:{openChat()},refreshStory:{Task{await model.refreshNarrative(auth:auth)}},pendingSharedImportURL:$appModel.pendingSharedImportURL,advanceSharedImportQueue:appModel.enqueuePendingSharedImportIfAvailable)
+                .safeAreaInset(edge: .bottom) {
+                    if let review = watchInbox.review {
+                        Button("Review Watch recording") {
+                            Task {
+                                let saved = try? await appModel.store.loadAll().first { $0.id == review.id }
+                                guard watchInbox.review?.id == review.id else { return }
+                                watchInbox.review = nil
+                                if saved?.capture?.isDraft == true { folderRouter.capture = saved }
+                            }
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }
                 .navigationDestination(for: StoryRoute.self) { route in
                     StoryFolderDestination(route: route, store: appModel.store, home: appModel.home, summaries: { AnyView(summariesList) }, carePlan: { AnyView(currentPlan) })
                         .environment(\.storyRouter, folderRouter)

@@ -67,6 +67,12 @@
 		BF52 /* HealthFactDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR52 /* HealthFactDetailView.swift */; };
 		BF53 /* CareTeamView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR53 /* CareTeamView.swift */; };
 		BF54 /* HealthShareView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR54 /* HealthShareView.swift */; };
+		WIB = {isa = PBXBuildFile; fileRef = WIR; };
+		WAB = {isa = PBXBuildFile; fileRef = WAR; };
+		WAAB = {isa = PBXBuildFile; fileRef = WAA; };
+		WAEmbed = {isa = PBXBuildFile; fileRef = WAP; };
+		WWB = {isa = PBXBuildFile; fileRef = WWR; };
+		WWEmbed = {isa = PBXBuildFile; fileRef = WWP; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -84,6 +90,8 @@
 			remoteGlobalIDString = NT03;
 			remoteInfo = RecordingLiveActivityExtension;
 		};
+		WAProxy = {isa = PBXContainerItemProxy; containerPortal = PJ01; proxyType = 1; remoteGlobalIDString = WAT; remoteInfo = WatchCapture; };
+		WWProxy = {isa = PBXContainerItemProxy; containerPortal = PJ01; proxyType = 1; remoteGlobalIDString = WWT; remoteInfo = WatchRecordWidget; };
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -99,6 +107,8 @@
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		WACopy = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = "$(CONTENTS_FOLDER_PATH)/Watch"; dstSubfolderSpec = 16; files = (WAEmbed,); name = "Embed WatchCapture"; runOnlyForDeploymentPostprocessing = 0; };
+		WWCopy = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (WWEmbed,); name = "Embed WatchRecordWidget"; runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -163,6 +173,14 @@
 		PR01 /* SpeechSessionApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SpeechSessionApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		PR02 /* VoiceMemoShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VoiceMemoShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		PR03 /* RecordingLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RecordingLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		WIR = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchInbox.swift; sourceTree = "<group>"; };
+		WAR = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureApp.swift; sourceTree = "<group>"; };
+		WAI = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		WAA = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		WAP = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WatchCapture.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		WWR = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordWidget.swift; sourceTree = "<group>"; };
+		WWI = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		WWP = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = WatchRecordWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -200,6 +218,8 @@
 				GR03 /* VoiceMemoShareExtension */,
 				GR04 /* Shared */,
 				GR05 /* RecordingLiveActivityExtension */,
+				WAG,
+				WWG,
 				GR02 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -217,6 +237,7 @@
 				CCTR00 /* StoryDesignTokens.swift */,
 				CCTR01 /* StoryComponents.swift */,
 				CCFR02 /* StoryFolderView.swift */,
+				WIR,
 				FR30 /* AppShellView.swift */,
 				FR32 /* CameraCaptureView.swift */,
 				FRStoryCapture106 /* StoryCaptureView.swift */,
@@ -261,6 +282,8 @@
 		GR02 /* Products */ = {
 			isa = PBXGroup;
 			children = (
+				WAP,
+				WWP,
 				PR01 /* SpeechSessionApp.app */,
 				PR02 /* VoiceMemoShareExtension.appex */,
 				PR03 /* RecordingLiveActivityExtension.appex */,
@@ -300,6 +323,8 @@
 			path = RecordingLiveActivityExtension;
 			sourceTree = "<group>";
 		};
+		WAG = {isa = PBXGroup; children = (WAR, WAI, WAA,); path = WatchCapture; sourceTree = "<group>"; };
+		WWG = {isa = PBXGroup; children = (WWR, WWI, ); path = WatchRecordWidget; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -327,11 +352,13 @@
 				FW01 /* Frameworks */,
 				RES01 /* Resources */,
 				RELMAN01 /* Release manifest */,
+				WACopy,
 				CPY01 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				WAD,
 				TD01 /* PBXTargetDependency */,
 				TD02 /* PBXTargetDependency */,
 			);
@@ -383,6 +410,8 @@
 			productReference = PR03 /* RecordingLiveActivityExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		WAT = {isa = PBXNativeTarget; buildConfigurationList = WAList; buildPhases = (WAS,WAE,WWCopy,); buildRules = (); dependencies = (WWD,); name = WatchCapture; productName = WatchCapture; productReference = WAP; productType = "com.apple.product-type.application"; };
+		WWT = {isa = PBXNativeTarget; buildConfigurationList = WWList; buildPhases = (WWS,WWE,); buildRules = (); dependencies = (); name = WatchRecordWidget; productName = WatchRecordWidget; productReference = WWP; productType = "com.apple.product-type.app-extension"; };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -421,6 +450,8 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
+				WAT,
+				WWT,
 				NT01 /* SpeechSessionApp */,
 				NT02 /* VoiceMemoShareExtension */,
 				NT03 /* RecordingLiveActivityExtension */,
@@ -455,6 +486,8 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		WAE = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (WAAB,); runOnlyForDeploymentPostprocessing = 0; };
+		WWE = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -475,6 +508,7 @@
 				CCTB00 /* StoryDesignTokens.swift in Sources */,
 				CCTB01 /* StoryComponents.swift in Sources */,
 				CCFB02 /* StoryFolderView.swift in Sources */,
+				WIB,
 				BF27 /* AppShellView.swift in Sources */,
 				BF29 /* CameraCaptureView.swift in Sources */,
 				BFStoryCapture106 /* StoryCaptureView.swift in Sources */,
@@ -532,6 +566,8 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		WAS = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (WAB,); runOnlyForDeploymentPostprocessing = 0; };
+		WWS = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (WWB,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -545,6 +581,8 @@
 			target = NT03 /* RecordingLiveActivityExtension */;
 			targetProxy = CP02 /* PBXContainerItemProxy */;
 		};
+		WAD = {isa = PBXTargetDependency; target = WAT; targetProxy = WAProxy; };
+		WWD = {isa = PBXTargetDependency; target = WWT; targetProxy = WWProxy; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -663,7 +701,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SpeechSessionApp/SpeechSessionApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 258;
+				CURRENT_PROJECT_VERSION = 272;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SpeechSessionApp/Info.plist;
@@ -693,7 +731,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SpeechSessionApp/SpeechSessionApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 258;
+				CURRENT_PROJECT_VERSION = 272;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SpeechSessionApp/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
@@ -721,7 +759,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = VoiceMemoShareExtension/VoiceMemoShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 258;
+				CURRENT_PROJECT_VERSION = 272;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceMemoShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -747,7 +785,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = VoiceMemoShareExtension/VoiceMemoShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 258;
+				CURRENT_PROJECT_VERSION = 272;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceMemoShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -773,7 +811,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RecordingLiveActivityExtension/RecordingLiveActivityExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 258;
+				CURRENT_PROJECT_VERSION = 272;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecordingLiveActivityExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -799,7 +837,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RecordingLiveActivityExtension/RecordingLiveActivityExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 258;
+				CURRENT_PROJECT_VERSION = 272;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecordingLiveActivityExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -819,6 +857,10 @@
 			};
 			name = Release;
 		};
+		WADebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 272; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Debug; };
+		WARelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 272; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Release; };
+		WWDebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 272; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Debug; };
+		WWRelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 272; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -858,6 +900,8 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		WAList = {isa = XCConfigurationList; buildConfigurations = (WADebug,WARelease,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		WWList = {isa = XCConfigurationList; buildConfigurations = (WWDebug,WWRelease,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
