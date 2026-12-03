@@ -454,6 +454,25 @@ struct OpenAIChatTransport: Sendable {
 
 /// A service-owned job is independent of local polling. The local receipt is
 /// written atomically before acknowledgment allows deletion of cloud content.
+// The operation UUID identifies one immutable practitioner request. Pin its
+// revision before sending Retry so a lost response cannot grant a second retry.
+enum PractitionerRetryIntent {
+    private static let key = "storyLab.practitionerRetryIntent"
+    static func request(_ workflow: UUID) {
+        if pending(workflow) == nil { UserDefaults.standard.set(["id": workflow.uuidString], forKey: key) }
+    }
+    static func pending(_ workflow: UUID) -> [String: Any]? {
+        let entry = UserDefaults.standard.dictionary(forKey: key)
+        return entry?["id"] as? String == workflow.uuidString ? entry : nil
+    }
+    static func pin(_ revision: Int, workflow: UUID) {
+        if pending(workflow) != nil { UserDefaults.standard.set(["id": workflow.uuidString, "revision": revision], forKey: key) }
+    }
+    static func finish(_ workflow: UUID) {
+        if pending(workflow) != nil { UserDefaults.standard.removeObject(forKey: key) }
+    }
+}
+
 extension OpenAIChatTransport {
     var usesSummaryWorkflows: Bool {
         Bundle.main.object(forInfoDictionaryKey: "ServiceSummaryWorkflowsEnabled") as? Bool == true && durableJobsURL != nil
@@ -515,7 +534,8 @@ extension OpenAIChatTransport {
             }
             submitted = try await exchange(statusURL,"PUT",JSONSerialization.data(withJSONObject:["operation":"complete","hash":hash,"count":count]))
         } else { submitted = try await exchange(base,"POST",body) }
-        if submitted["state"] as? String == "needs_attention", !retryUnfinished {
+        let practitionerID = value["kind"] as? String == "practitioner" ? UUID(uuidString: id) : nil
+        if practitionerID == nil, submitted["state"] as? String == "needs_attention", !retryUnfinished {
             _ = try await exchange(statusURL, "POST")
         }
         var incompleteDetail: String?
@@ -534,6 +554,10 @@ extension OpenAIChatTransport {
                 await onProgress?(completed,total,status["activity"] as? String)
             }
             let state = status["state"] as? String ?? ""
+            let intent = practitionerID.flatMap(PractitionerRetryIntent.pending)
+            if let practitionerID, state != "needs_attention", !state.isEmpty {
+                PractitionerRetryIntent.finish(practitionerID)
+            }
             switch state {
             case "completed":
                 guard let output=status["output"] as? String,let hash=status["digest"] as? String,
@@ -541,10 +565,14 @@ extension OpenAIChatTransport {
                 let receipt=DurableResultReceipt(jobID:id,output:output,expiresAt:Date().addingTimeInterval(7*86400))
                 try receipt.save(key:receiptKey)
                 return try await acknowledge(receipt)
-            case "needs_attention" where canRequestRetry:
+            case "needs_attention" where canRequestRetry || intent != nil:
                 canRequestRetry = false
                 if let revision = status["revision"] as? Int {
-                    let retry = try await exchange(statusURL, "POST", JSONSerialization.data(withJSONObject: ["expectedRevision": revision]))
+                    let expected = intent?["revision"] as? Int ?? revision
+                    if let practitionerID { PractitionerRetryIntent.pin(expected, workflow: practitionerID) }
+                    try Task.checkCancellation()
+                    let retry = try await exchange(statusURL, "POST", JSONSerialization.data(withJSONObject: ["expectedRevision": expected]))
+                    if let practitionerID { PractitionerRetryIntent.finish(practitionerID) }
                     if retry["state"] as? String == "needs_attention", let steps = retry["incompleteSteps"] as? [[String: Any]] {
                         incompleteDetail = steps.compactMap { step in
                             guard let stage = step["stage"] as? String, ["draft","check","merge","audit","final"].contains(stage) else { return nil }

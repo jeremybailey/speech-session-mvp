@@ -1798,16 +1798,20 @@ private struct SummaryStageFailure:Error {
     }
     func start(auth:KindeAuthManager, retryUnfinished: Bool = false){
         guard restored,!generating else{return}
+        if retryUnfinished, let operationID {
+            PractitionerRetryIntent.request(IncrementalRecordUpdate.stableID("service-summary:" + operationID.uuidString))
+        }
         generating=true;generationStatus=Self.preparingLabel;error=nil;pausedForBackground=false
-        generationTask=Task {await generate(auth:auth, retryUnfinished: retryUnfinished)}
+        generationTask=Task {await generate(auth:auth)}
     }
     func stop(auth:KindeAuthManager) async {
         guard let id=operationID else{return}
+        PractitionerRetryIntent.finish(IncrementalRecordUpdate.stableID("service-summary:" + id.uuidString))
         let child=stageID
         await runner.stop(id,auth:auth)
         if let child {await runner.stop(child,auth:auth)}
     }
-    private func generate(auth:KindeAuthManager, retryUnfinished: Bool) async {
+    private func generate(auth:KindeAuthManager) async {
         let backgroundLease=SummaryBackgroundTaskLease(name:"Prepare practitioner summary") { [weak self] in
             // Cancel only the local wait. Saved stage IDs and server jobs remain resumable.
             self?.pausedForBackground=true
@@ -1879,7 +1883,7 @@ private struct SummaryStageFailure:Error {
                 try Task.checkCancellation()
                 let value = try JSONSerialization.jsonObject(with: requestData) as! [String: Any]
                 generationStatus=Self.preparingLabel
-                let output=try await serviceTransport.summaryWorkflow(value, retryUnfinished: retryUnfinished) { [weak self] completed,total,activity in
+                let output=try await serviceTransport.summaryWorkflow(value) { [weak self] completed,total,activity in
                     let label="Preparing summary… \(completed)/\(total) · \(activity ?? "Preparing summary")"
                     if self?.generationStatus != label {self?.generationStatus=label}
                 }
