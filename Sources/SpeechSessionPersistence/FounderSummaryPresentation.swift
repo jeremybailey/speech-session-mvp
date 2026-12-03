@@ -343,10 +343,16 @@ public struct FounderSummaryPresentation: Sendable {
         if parts.count == 1 && priorBirth.contains(name) || name == "pregnancy" && qualifier == "prior birth" {
             return "Prior pregnancy, birth & postpartum"
         }
-        if name == "pregnancy" && (parts.count == 1 || repeatedPhase || ["urinary symptoms", "fetal movement", "pelvic pain"].contains(qualifier)) {
-            if section == "Clinical Snapshot" && ["function and strain", "current pressures", "family support", "rest priority"].contains(topic.lowercased()) {
-                return "Wellbeing & support"
+        if section == "Clinical Snapshot" {
+            let supportTopics = ["function and strain", "current pressures", "family support", "rest priority", "stressors"]
+            if supportTopics.contains(topic.lowercased()) { return "Wellbeing & support" }
+            // Snapshot findings share a category even when the generator gives
+            // each clinical topic its own qualifier under the pregnancy parent.
+            if ["pregnancy", "pregnancy & birth", "pregnancy and birth"].contains(name) {
+                return "Pregnancy & birth"
             }
+        }
+        if name == "pregnancy" && (parts.count == 1 || repeatedPhase || ["urinary symptoms", "fetal movement", "pelvic pain"].contains(qualifier)) {
             return "Pregnancy & birth"
         }
         // Only collapse a redundant time label that repeats its own parent.

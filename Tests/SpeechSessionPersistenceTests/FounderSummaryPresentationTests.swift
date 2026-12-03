@@ -251,6 +251,29 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertFalse(text.contains("current pregnancy"))
     }
 
+    @MainActor func testSnapshotUsesOnePregnancyCategoryAcrossDifferentTopics() throws {
+        let summary = groupedSummary([
+            ("Clinical Snapshot", "Pregnancy — last recorded in September, outcome unknown", "Pregnancy & birth", nil),
+            ("Clinical Snapshot", "Urinary symptoms — leakage when coughing", "Pregnancy — cough and sleep", nil),
+            ("Clinical Snapshot", "Fetal movement — earlier unusual episode did not recur", "Pregnancy — fetal position", nil),
+            ("Clinical Snapshot", "Stressors — work and financial strain", "Left upper rib and shoulder discomfort", nil)
+        ])
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let headings = view.blocks.compactMap { block -> String? in
+            if case let .heading(title, 3) = block { return title }
+            return nil
+        }
+        XCTAssertEqual(headings, ["Pregnancy & birth", "Wellbeing & support"])
+        for (index, ref) in (summary.pointReferences ?? []).enumerated() {
+            XCTAssertEqual(view.snapshotSources[ref.text], ["e" + String(index)])
+        }
+        let pdf = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
+        let exported = try XCTUnwrap(PDFDocument(data: pdf)?.string)
+        XCTAssertEqual(exported.components(separatedBy: "Pregnancy & birth").count, 2)
+        XCTAssertFalse(exported.contains("Pregnancy — fetal position"))
+        XCTAssertTrue(exported.contains("earlier unusual episode did not recur"))
+    }
+
     func testSnapshotKeepsSeparateDatesStatusesAndSensitiveDetails() {
         var summary = groupedSummary([
             ("Clinical Snapshot", "Mobility — walking uphill now possible", "Mobility", "Active"),
