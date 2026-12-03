@@ -359,7 +359,9 @@ export async function advanceSummary(id:string):Promise<string[]>{return transac
   const transient=canRetryTransientSummaryStep(row)&&!reachedExpandedLimit;
   const auditReferenceRetry=failure==='invalid_summary_output'&&row.attempt<2&&(auditCoverageReferenceFailure(row.result?.output,input,plan.find(s=>s.key===row.key)!,outputs)||auditSourceCoverageFailure(row.result?.output,input,plan.find(s=>s.key===row.key)!,outputs));
   const repair=auditReferenceRetry||editorialRepair||failure==='invalid_summary_output'&&row.attempt<(isConcisePublicationStep(input,plan.find(s=>s.key===row.key)!)?3:1);
-  if((repair||transient)&&w.calls<w.max_calls){
+  // A late editorial attempt may still be the first confirmed cutoff at 16k.
+  const expandFinal=expandOutput && (row.key==='final:synthesis'||row.key==='final:publish:check');
+  if((repair||transient||expandFinal)&&w.calls<w.max_calls){
    row.state='queued';row.attempt++;row.job_id=null;
    await db.query("UPDATE ai_summary_steps SET state='queued',attempt=$3,job_id=NULL,error_code=$4 WHERE workflow_id=$1 AND key=$2",[id,row.key,row.attempt,expandOutput?outputRecoveryCode:failure]);
    // Archive every child ID for expiry/receipt cleanup, including rejected attempts.
