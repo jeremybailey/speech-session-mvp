@@ -12,7 +12,7 @@ public struct FounderSummaryPresentation: Sendable {
     public private(set) var snapshotSources: [String: [String]] = [:]
     public let sources: [String: [String]]
 
-    public init(summary: StorySharedSummary, hasAbnormalLabs: Bool, patientName: String?) {
+    public init(summary: StorySharedSummary, hasAbnormalLabs: Bool, patientName: String?, pdfSnapshotBySystem: Bool = false, excludeSensitiveDetails: Bool = false) {
         let isFounder = summary.practitionerPolicy == "founder-v1"
         let references = summary.pointReferences ?? []
         var partIndex: [String: [Int]] = [:]
@@ -193,6 +193,7 @@ public struct FounderSummaryPresentation: Sendable {
                 groupsByTopic[entry.topic, default: []].insert(wordingKey(entry.row.group))
             }
 
+            let evidenceByID = Dictionary(summary.evidence.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
             var points: [Row] = []
             for entry in entries {
                 var row = entry.row
@@ -200,13 +201,24 @@ public struct FounderSummaryPresentation: Sendable {
                 if (groupsByTopic[entry.topic]?.count ?? 0) > 1, !StorySummarySharing.isSensitive(row.group) {
                     row.group = entry.parent
                 }
-                if !fields.topic.isEmpty, wordingKey(fields.topic) == wordingKey(row.group) {
+                if pdfSnapshotBySystem {
+                    if excludeSensitiveDetails && StorySummarySharing.isSensitive(entry.row.group + " " + row.text) { continue }
+                    let label = fields.topic.isEmpty ? row.group : fields.topic
+                    let evidence = row.citations.compactMap { evidenceByID[$0] }
+                    let concern = row.group.components(separatedBy: " — ").first ?? row.group
+                    row.group = Self.snapshotSystem(topic: label, group: row.group, evidence: evidence)
+                    if fields.topic.isEmpty { row.text = label + " — " + fields.note }
+                    else if ["pattern", "impact", "course", "status", "onset", "severity", "frequency"].contains(wordingKey(label)),
+                            wordingKey(concern) != wordingKey(label) {
+                        row.text = concern + " · " + label + " — " + fields.note
+                    }
+                } else if !fields.topic.isEmpty, wordingKey(fields.topic) == wordingKey(row.group) {
                     row.text = fields.note
                 }
                 points.append(row)
             }
             let compact = unique(points)
-            result.append(.heading("Clinical Snapshot", level: 2))
+            if !compact.isEmpty { result.append(.heading("Clinical Snapshot", level: 2)) }
             for (group, rows) in groups(compact, useReportOrder: false) {
                 result.append(.heading(group, level: 3))
                 for row in rows { result.append(.bullet(row.text)); remember(row) }
@@ -344,6 +356,57 @@ public struct FounderSummaryPresentation: Sendable {
             .replacingOccurrences(of: #"^(?:dr\.?|mr\.?|ms\.?|mrs\.?)\s+"#, with: "", options: .regularExpression)
             .split { !$0.isLetter && !$0.isNumber }
             .joined(separator: " ")
+    }
+
+    // This is a filing choice for the PDF. A cited record can contain several
+    // systems, so use structured metadata only from a fact with a matching title.
+    private static func snapshotSystem(topic: String, group: String, evidence: [String]) -> String {
+        let labels: [String: String] = [
+            "musculoskeletal": "Musculoskeletal", "eye": "Eyes & vision", "neurological": "Neurological",
+            "cardiovascular": "Cardiovascular", "respiratory": "Respiratory", "digestive": "Digestive",
+            "endocrine": "Endocrine & metabolic", "reproductive": "Reproductive & obstetric",
+            "urinary": "Urinary", "mental": "Mental health & psychosocial", "skin": "Skin",
+            "immune": "Immune", "ear": "Ears & hearing"
+        ]
+        let key = careTeamKey(topic)
+        var matched = Set<String>()
+        for source in evidence {
+            for passage in source.components(separatedBy: "\n\n") {
+                let lines = passage.components(separatedBy: .newlines)
+                guard let title = lines.first, careTeamKey(title) == key,
+                      lines.contains(where: { $0.hasPrefix("Category: ") }) else { continue }
+                let prefix = "Clinical evidence: "
+                for line in lines where line.hasPrefix(prefix) {
+                    if let fact = try? JSONDecoder().decode(ClinicalEvidence.self, from: Data(line.dropFirst(prefix.count).utf8)),
+                       let system = fact.bodySystem?.lowercased(), let label = labels[system] { matched.insert(label) }
+                }
+            }
+        }
+        if matched.count == 1, let label = matched.first { return label }
+        let general = "General & multisystem"
+        if matched.count > 1 { return general }
+        // Older handoffs may only carry a finding label and a condition group.
+        // Match whole words; a specific finding takes precedence over its context.
+        let terms: [(String, Set<String>)] = [
+            ("musculoskeletal", ["musculoskeletal","joint","mobility","wrist","shoulder","hip","knee","spine","muscle","grip"]),
+            ("neurological", ["neurological","neurologic","migraine","headache","headaches","seizure","neuropathy"]),
+            ("cardiovascular", ["cardiovascular","cardiac","heart","hypertension","palpitations"]),
+            ("respiratory", ["respiratory","asthma","cough","breathlessness","breathing","wheezing"]),
+            ("digestive", ["digestive","gastrointestinal","reflux","bowel","constipation"]),
+            ("endocrine", ["endocrine","diabetes","thyroid","metabolic"]),
+            ("reproductive", ["reproductive","pregnancy","pregnant","fetal","birth","postpartum","obstetric","menstrual"]),
+            ("urinary", ["urinary","bladder","urination","incontinence"]),
+            ("mental", ["mental","psychosocial","stressors","wellbeing","mood","anxiety","depression"]),
+            ("eye", ["eye","eyes","vision","ocular"]), ("ear", ["ear","ears","hearing"]),
+            ("immune", ["immune","immunity","allergy","allergies"]), ("skin", ["skin","dermatologic","rash","eczema"])
+        ]
+        for value in [topic, group] {
+            let words = Set(careTeamKey(value).split(separator: " ").map(String.init))
+            let systems = terms.filter { !$0.1.isDisjoint(with: words) }
+            if systems.count > 1 { return general }
+            if let system = systems.first, let label = labels[system.0] { return label }
+        }
+        return general
     }
 
     private static func cleanProviderText(_ text: String) -> String {

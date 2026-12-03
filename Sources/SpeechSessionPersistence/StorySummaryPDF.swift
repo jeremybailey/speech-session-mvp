@@ -294,7 +294,7 @@ public enum StorySummaryPDF {
         let labs = excludeSensitiveDetails ? labs.filter { !StorySummarySharing.isSensitive([$0.name,$0.result,$0.specimen,$0.context,$0.interpretation].joined(separator:" ")) } : labs
         let abnormalLabs = labs.filter { $0.abnormalLabel != nil }
         let presentation = StorySummaryDocument.practitionerPresentation(text, hasAbnormalLabs: !abnormalLabs.isEmpty, bulletDates: bulletDates, providerContacts:providerContacts, patientName:patientName)
-        let founder = summary.map { FounderSummaryPresentation(summary:$0,hasAbnormalLabs:!abnormalLabs.isEmpty,patientName:patientName) }
+        let founder = summary.map { FounderSummaryPresentation(summary:$0,hasAbnormalLabs:!abnormalLabs.isEmpty,patientName:patientName,pdfSnapshotBySystem:true,excludeSensitiveDetails:excludeSensitiveDetails) }
         let organized = founder?.blocks ?? presentation.blocks
         let displayDates = founder?.dates ?? presentation.dates
         let blocks = excludeSensitiveDetails ? StorySummarySharing.excludingSensitiveDetails(organized) : organized

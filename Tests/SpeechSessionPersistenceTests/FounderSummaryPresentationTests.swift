@@ -269,7 +269,8 @@ final class FounderSummaryPresentationTests: XCTestCase {
         }
         let pdf = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
         let exported = try XCTUnwrap(PDFDocument(data: pdf)?.string)
-        XCTAssertEqual(exported.components(separatedBy: "Pregnancy & birth").count, 2)
+        XCTAssertEqual(exported.components(separatedBy: "Reproductive & obstetric").count, 2)
+        XCTAssertTrue(exported.contains("Urinary symptoms"))
         XCTAssertFalse(exported.contains("Pregnancy — fetal position"))
         XCTAssertTrue(exported.contains("earlier unusual episode did not recur"))
     }
@@ -304,6 +305,23 @@ final class FounderSummaryPresentationTests: XCTestCase {
         let text = try XCTUnwrap(PDFDocument(data: pdf)?.string)
         XCTAssertEqual(text.components(separatedBy: "Prior pregnancy, birth & postpartum").count, 2)
         XCTAssertFalse(text.contains("Pregnancy — cough and sleep"))
+    }
+
+    func testPDFSystemParentsUseLinkedFactsAndKeepUnassignedFindings() {
+        var summary = groupedSummary([
+            ("Clinical Snapshot", "Exercise tolerance — improving", "Daily activities", nil),
+            ("Clinical Snapshot", "Cough — worse at night", "Pregnancy & birth", nil),
+            ("Clinical Snapshot", "Other symptom — cause unclear", "New concern", nil),
+            ("Clinical Snapshot", "Activity — limited", "Perineal pain", nil)
+        ])
+        summary.evidence[0].text = "Exercise tolerance\nCategory: symptoms\nClinical evidence: {\"bodySystem\":\"respiratory\"}\n\nUnrelated\nCategory: symptoms\nClinical evidence: {\"bodySystem\":\"eye\"}"
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil,
+                                              pdfSnapshotBySystem: true, excludeSensitiveDetails: true)
+        XCTAssertEqual(view.blocks.compactMap { if case let .heading(name, 3) = $0 { return name }; return nil },
+                       ["Respiratory", "General & multisystem"])
+        XCTAssertTrue(view.blocks.contains(.bullet("Exercise tolerance — improving")))
+        XCTAssertEqual(view.snapshotSources["Cough — worse at night"], ["e1"])
+        XCTAssertFalse(view.blocks.contains(.bullet("Activity — limited")))
     }
 
     func testSnapshotKeepsSeparateDatesStatusesAndSensitiveDetails() {
