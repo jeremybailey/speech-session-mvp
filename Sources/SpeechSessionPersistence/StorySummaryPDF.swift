@@ -17,7 +17,7 @@ public enum StorySummaryPDF {
         static let sectionGap = spacing * 2
         static let paragraphGap: CGFloat = 7
         static let tableGap = spacing * 2
-        static let cellInset: CGFloat = 6
+        static let cellInset: CGFloat = 4
         static let cellTextSize: CGFloat = 10
         static let dateTextSize: CGFloat = 7.5
         static let minimumRowHeight = cellInset * 2 + 18
@@ -26,6 +26,7 @@ public enum StorySummaryPDF {
             let spans: [CGFloat]
             switch headers.count {
             case 2: spans = headers == ["", ""] ? [3, 9] : [2, 10]
+            case 3 where headers == FounderSummaryPresentation.recordedPlanHeaders: spans = [8, 2, 2]
             case 3 where headers == FounderSummaryPresentation.coordinationHeaders: spans = [3, 4.5, 4.5]
             case 3: spans = headers == FounderSummaryPresentation.conditionHeaders ? [2, 7, 3] : [3, 7, 2]
             case 4 where headers == FounderSummaryPresentation.medicationHeaders: spans = [3, 4, 2, 3]
@@ -193,7 +194,7 @@ public enum StorySummaryPDF {
         func tableCell(_ text: String, column: Int, headers: [String]) -> NSAttributedString {
             let date = headers[column] == "Date" || headers[column] == "When"
             return attributed(text, size: date ? Layout.dateTextSize : Layout.cellTextSize,
-                              bold: column == 0, color: date ? secondary : ink)
+                              bold: column == 0 && headers != FounderSummaryPresentation.recordedPlanHeaders, color: date ? secondary : ink)
         }
         func tableRowHeight(_ row: [String], headers: [String], widths: [CGFloat]) -> CGFloat {
             let content = row.prefix(headers.count).enumerated().map { column, text in
@@ -359,7 +360,10 @@ public enum StorySummaryPDF {
                         rows.append([fields.topic == previousTopic ? "" : fields.topic, fields.note + snapshotCitation(point)])
                         previousTopic = fields.topic
                         let date = displayDates.first(where: { $0.text == point })?.displayLabel()
-                        rowDates.append(date == "History" || date == "—" ? nil : date)
+                        // The evidence timeLabel may be a verbatim conversational
+                        // fragment. Only use calendar labels as stand-alone date tags.
+                        let calendarDate = date?.range(of: #"^(?:c\. )?(?:[A-Za-z]{3} |\d{1,2} [A-Za-z]{3} )?(?:19|20)\d{2}(?:[-–].*)?$"#, options: .regularExpression) != nil
+                        rowDates.append(calendarDate ? date : nil)
                         renderedRows.insert(next)
                     }
                     if rows.allSatisfy({ $0[0].isEmpty }) {

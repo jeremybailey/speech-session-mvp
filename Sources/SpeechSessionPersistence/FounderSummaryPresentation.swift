@@ -3,6 +3,20 @@ import Foundation
 /// Read-only organization for the founder V1 handoff. Original statements and
 /// citations are retained; this layer never invents a diagnosis, date or status.
 public struct FounderSummaryPresentation: Sendable {
+    // Frozen report evidence deliberately strips internal assertion fields.
+    // Decode just the clinical fields used by the handoff.
+    private struct HandoffEvidence: Decodable {
+        var medication: StructuredMedication?
+        var careInstruction: CareInstruction?
+        var practitioner: String?
+        var reasonStarted: String?
+        var reasonStopped: String?
+        var conditionGroup: String?
+        var actionKind: String?
+        var bodySystem: String?
+    }
+
+    public static let recordedPlanHeaders = ["Documented action or follow-up", "Status", "Recorded date"]
     public static let medicationHeaders = ["Medication / supplement", "Condition / purpose", "Recorded date", "Practitioner"]
     public static let coordinationHeaders = ["Practitioner", "Practice & contact", "Reason for care"]
     public static let careTeamLegend = "A dash in Care team means the records do not link a practitioner or service to that item."
@@ -80,6 +94,7 @@ public struct FounderSummaryPresentation: Sendable {
             var sortDate: String?
             var status: String
             var citations: [String]
+            var attributedTeam: [String]? = nil
 
             var context: PointContext {
                 PointContext(date: date, sortDate: sortDate, status: status, sensitive: StorySummarySharing.isSensitive(group + " " + text))
@@ -282,10 +297,48 @@ public struct FounderSummaryPresentation: Sendable {
             $0.title.components(separatedBy: ",").first ?? ""
         }
         let evidenceByID = Dictionary(summary.evidence.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
-        let history = unique((sections["Comprehensive Health History"] ?? []) + (sections["Condition-Specific Summary"] ?? []))
+        var historyRows = (sections["Comprehensive Health History"] ?? []) + (sections["Condition-Specific Summary"] ?? [])
+        var combinedLabels: [String: Set<String>] = [:]
+        for row in historyRows where !StorySummarySharing.isSensitive(row.group) {
+            let parts = row.group.components(separatedBy: "/")
+            guard parts.count == 2, parts.allSatisfy({ $0.contains(where: \.isLetter) }) else { continue }
+            for part in parts {
+                combinedLabels[ConditionSummaryProjection.normalized(part), default: []].insert(row.group)
+            }
+        }
+        for index in historyRows.indices {
+            let key = ConditionSummaryProjection.normalized(historyRows[index].group)
+            if let candidates = combinedLabels[key], candidates.count == 1, let combined = candidates.first {
+                historyRows[index].group = combined
+            }
+        }
+        let history = unique(historyRows)
         if !history.isEmpty {
             result.append(.heading("Condition-Specific Summary", level: 2))
-            for (index, entry) in groups(history).enumerated() {
+            var conditionGroups = groups(history)
+            let snapshotGroups = Set(snapshot.map { wordingKey($0.group) })
+            let minor = conditionGroups.filter { $0.1.count == 1 && !snapshotGroups.contains(wordingKey($0.0))
+                && !StorySummarySharing.isSensitive($0.0) }
+            if minor.count >= 3 {
+                let titles = Set(minor.map { $0.0 })
+                conditionGroups.removeAll { titles.contains($0.0) }
+                // Keep one-off concerns and their clinical labels, without printing
+                // a separate heading and a fresh table header for every single row.
+                conditionGroups.append(("Other recorded history", minor.flatMap { label, rows in
+                    rows.map { original in
+                        var row = original
+                        if !wordingKey(row.text).contains(wordingKey(label)) {
+                            let team = Self.careTeam(for: original.text, knownNames: providerNames,
+                                                         patientName: patientName ?? summary.patientName,
+                                                         citedEvidence: original.citations.compactMap { evidenceByID[$0] })
+                            row.attributedTeam = team
+                            row.text = label + " · " + original.text
+                        }
+                        return row
+                    }
+                }))
+            }
+            for (index, entry) in conditionGroups.enumerated() {
                 result.append(.heading("\(index + 1). \(entry.0)", level: 3))
                 let ordered = entry.1.enumerated().sorted { a, b in
                     if a.element.sortDate != b.element.sortDate { return (a.element.sortDate ?? "") < (b.element.sortDate ?? "") }
@@ -293,7 +346,7 @@ public struct FounderSummaryPresentation: Sendable {
                 }.map(\.element)
                 result.append(.table(headers: Self.conditionHeaders, rows: ordered.map { row in
                     remember(row)
-                    let careTeam = Self.careTeam(for: row.text, knownNames: providerNames, patientName: patientName ?? summary.patientName,
+                    let careTeam = row.attributedTeam ?? Self.careTeam(for: row.text, knownNames: providerNames, patientName: patientName ?? summary.patientName,
                                                  citedEvidence: row.citations.compactMap { evidenceByID[$0] })
                     return [row.date, row.text, careTeam.isEmpty ? "—" : careTeam.joined(separator: "\n")]
                 }))
@@ -318,7 +371,7 @@ public struct FounderSummaryPresentation: Sendable {
                     let value = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
                     return value.isEmpty ? nil : value
                 }
-                let clinical = field("Clinical evidence").flatMap { try? JSONDecoder().decode(ClinicalEvidence.self, from: Data($0.utf8)) }
+                let clinical = field("Clinical evidence").flatMap { try? JSONDecoder().decode(HandoffEvidence.self, from: Data($0.utf8)) }
                 let date = field("Recorded date") ?? field("Clinical date")
                 if category == "medications" {
                     let med = clinical?.medication
@@ -332,11 +385,35 @@ public struct FounderSummaryPresentation: Sendable {
                     let key = cells.joined(separator: "\n")
                     sourceMap[key] = Array(Set((sourceMap[key] ?? []) + [evidence.id])).sorted()
                 } else {
+                    let instruction = clinical?.careInstruction
+                    let explicitStatus = field("Patient action status").flatMap { $0 == "Not explicitly adopted" ? nil : $0 }
+                    let recordStatus = instruction?.recordStatus?.lowercased()
+                    // A source carePlan tag also covers examination techniques, teaching,
+                    // general discussion and past encounters. Only promote documented
+                    // plans, conditional plans, follow-ups and patient-selected actions.
+                    guard explicitStatus != nil || category == "followUp" || instruction?.bucket == .followUp
+                            || ["planned", "conditional", "historical"].contains(recordStatus)
+                            || clinical?.reasonStopped?.isEmpty == false
+                            || clinical?.actionKind == "homecare" else { continue }
                     let detail = lines[1..<boundary].joined(separator: " ").trimmingCharacters(in: .whitespaces)
-                    let status = field("Patient action status").flatMap { $0 == "Not explicitly adopted" ? nil : $0 }
-                    let row = Row(text: title + " — " + (detail.isEmpty ? "—" : detail),
-                                  group: clinical?.conditionGroup ?? (category == "followUp" ? "Follow-up" : "Documented care"),
-                                  date: date ?? "History", sortDate: nil, status: status ?? "—", citations: [evidence.id])
+                    var action = instruction?.instruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    if action.isEmpty { action = title }
+                    else if !action.localizedCaseInsensitiveContains(title),
+                            title.split(whereSeparator: \.isWhitespace).count <= 6 {
+                        action = title + " · " + action
+                    }
+                    for qualifier in [detail, instruction?.consideration, instruction?.directions, instruction?.schedule, instruction?.reviewTiming, clinical?.reasonStopped].compactMap({ $0 }) {
+                        guard !qualifier.isEmpty, !action.localizedCaseInsensitiveContains(qualifier) else { continue }
+                        if qualifier.localizedCaseInsensitiveContains(action) { action = qualifier }
+                        else { action += " · " + qualifier }
+                    }
+                    let status: String
+                    if let explicitStatus { status = explicitStatus }
+                    else if recordStatus == "historical" { status = "Historical" }
+                    else if recordStatus == "conditional" { status = "Conditional" }
+                    else { status = "—" } // A recorded plan may be offered, booked or only discussed.
+                    let row = Row(text: action, group: "", date: date ?? "History",
+                                  sortDate: nil, status: status, citations: [evidence.id])
                     sections["Care Plan & Interventions", default: []].append(row)
                 }
             }
@@ -350,7 +427,15 @@ public struct FounderSummaryPresentation: Sendable {
                 if pregnancy(a.element.0) != pregnancy(b.element.0) { return pregnancy(a.element.0) }
                 return a.offset < b.offset
             }.map(\.element)
-            for (group, rows) in grouped {
+            if needsPlan {
+                let rows = care.map { row -> [String] in
+                    let cells = [row.text, row.status, row.date == "History" ? "—" : row.date]
+                    sourceMap[cells.joined(separator: "\n")] = row.citations
+                    return cells
+                }
+                result.append(.table(headers: Self.recordedPlanHeaders, rows: rows))
+            }
+            for (group, rows) in grouped where !needsPlan {
                 result.append(.heading(group, level: 3))
                 result.append(.table(headers: ["Item", "Detail", "Status", "Date"], rows: rows.map { row in
                     remember(row); let fields = StorySummaryDocument.topicAndNote(row.text)
@@ -432,7 +517,7 @@ public struct FounderSummaryPresentation: Sendable {
                       lines.contains(where: { $0.hasPrefix("Category: ") }) else { continue }
                 let prefix = "Clinical evidence: "
                 for line in lines where line.hasPrefix(prefix) {
-                    if let fact = try? JSONDecoder().decode(ClinicalEvidence.self, from: Data(line.dropFirst(prefix.count).utf8)),
+                    if let fact = try? JSONDecoder().decode(HandoffEvidence.self, from: Data(line.dropFirst(prefix.count).utf8)),
                        let system = fact.bodySystem?.lowercased(), let label = labels[system] { matched.insert(label) }
                 }
             }

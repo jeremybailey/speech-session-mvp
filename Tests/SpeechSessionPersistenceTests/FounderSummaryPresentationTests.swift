@@ -329,7 +329,7 @@ final class FounderSummaryPresentationTests: XCTestCase {
         let medication = """
         Example tablet
         Category: medications
-        Clinical evidence: {"medication":{"values":{"name":"Example tablet","strength":"5 mg","recordDate":"2025-09","clinician":"Dr. Lee"}},"reasonStarted":"Documented indication"}
+        Clinical evidence: {"sourceAssertion":{"kind":"record"},"medication":{"values":{"name":"Example tablet","strength":"5 mg","recordDate":"2025-09","clinician":"Dr. Lee"}},"reasonStarted":"Documented indication"}
         """
         let plan = """
         Review mobility
@@ -338,16 +338,54 @@ final class FounderSummaryPresentationTests: XCTestCase {
         Patient action status: Not explicitly adopted
         """
         summary.evidence.append(StoryEvidence(id: "m1", text: medication + "\n\n" + plan, recordID: UUID(), title: "Synthetic visit"))
+        let treatment = "Recorded examination technique\nCategory: carePlan\nClinical evidence: {\"careInstruction\":{\"recordStatus\":\"performed\"}}"
+        summary.evidence.append(StoryEvidence(id: "t1", text: treatment, recordID: UUID(), title: "Synthetic note"))
         summary.evidence.append(StoryEvidence(id: "m2", text: medication, recordID: UUID(), title: "Synthetic copy"))
         let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
         let medicationCells = ["Example tablet · 5 mg", "Documented indication", "2025-09", "Dr. Lee"]
         XCTAssertTrue(view.blocks.contains(.table(headers: FounderSummaryPresentation.medicationHeaders, rows: [medicationCells])))
         XCTAssertEqual(view.sources[medicationCells.joined(separator: "\n")], ["m1","m2"])
-        XCTAssertTrue(view.blocks.contains(.table(headers: ["Item","Detail","Status","Date"],
-                                                  rows: [["Review mobility","Follow-up discussed, no appointment confirmed.","—","—"]])))
+        XCTAssertTrue(view.blocks.contains(.table(headers: FounderSummaryPresentation.recordedPlanHeaders,
+                                                  rows: [["Review mobility · Follow-up discussed, no appointment confirmed.","—","—"]])))
         let data = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
         let pdf = try XCTUnwrap(PDFDocument(data: data)?.string)
         for phrase in ["Care Plan & Interventions","Medication history","Example tablet","Dr. Lee"] { XCTAssertTrue(pdf.contains(phrase)) }
+    }
+
+    func testFallbackSeparatesCareFromChartDetailAndRetainsTreatmentOutcomes() {
+        var summary = groupedSummary([("Clinical Snapshot", "Mobility — improving", "Mobility", nil)])
+        let facts = [
+            ("Review mobility", "planned", "2025-04", "Review mobility"),
+            ("Review mobility", "planned", "2025-06", "Review mobility"),
+            ("Previous trial", "historical", "2024", "Stopped due to discomfort"),
+            ("Examination manoeuvre", "performed", "2024", "Examination manoeuvre")
+        ]
+        for (i, fact) in facts.enumerated() {
+            let text = [fact.0, "Category: carePlan", "Recorded date: " + fact.2,
+                        "Clinical evidence: {\"careInstruction\":{\"recordStatus\":\"" + fact.1 + "\",\"instruction\":\"" + fact.3 + "\"}}"].joined(separator: "\n")
+            summary.evidence.append(StoryEvidence(id: "action" + String(i), text: text, recordID: UUID(), title: "Synthetic"))
+        }
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let rows = view.blocks.flatMap { block -> [[String]] in
+            if case let .table(headers, rows) = block, headers == FounderSummaryPresentation.recordedPlanHeaders { return rows }
+            return []
+        }
+        XCTAssertEqual(rows, [["Review mobility","—","2025-04"],["Review mobility","—","2025-06"],
+                              ["Previous trial · Stopped due to discomfort","Historical","2024"]])
+        XCTAssertEqual(view.sources[rows[1].joined(separator: "\n")], ["action1"])
+    }
+
+    func testSingleHistoricalRowsKeepTheirConcernAndLinksWhenGrouped() {
+        let summary = groupedSummary([
+            ("Condition-Specific Summary", "Swelling — improved", "Ankle", nil),
+            ("Condition-Specific Summary", "Dryness — intermittent", "Eyes", nil),
+            ("Condition-Specific Summary", "Skin — itching", "Skin", nil)
+        ])
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        XCTAssertTrue(view.blocks.contains(.heading("1. Other recorded history", level: 3)))
+        XCTAssertEqual(view.sources["Ankle · Swelling — improved"], ["e0"])
+        XCTAssertEqual(view.sources["Eyes · Dryness — intermittent"], ["e1"])
+        XCTAssertEqual(view.sources["Skin — itching"], ["e2"])
     }
 
     func testSnapshotKeepsSeparateDatesStatusesAndSensitiveDetails() {

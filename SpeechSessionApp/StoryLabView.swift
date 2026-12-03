@@ -1412,7 +1412,7 @@ private struct StoryTemplateShareView:View {
                                 }.font(StoryDesignTokens.body)
                             case let .paragraph(text):
                                 Text(text).font(StoryDesignTokens.body).textSelection(.enabled)
-                            case let .table(headers, rows) where headers == FounderSummaryPresentation.medicationHeaders:
+                            case let .table(headers, rows) where headers == FounderSummaryPresentation.medicationHeaders || headers == FounderSummaryPresentation.recordedPlanHeaders:
                                 ForEach(rows.indices, id: \.self) { index in
                                     let cells = rows[index]
                                     VStack(alignment: .leading, spacing: 6) {
