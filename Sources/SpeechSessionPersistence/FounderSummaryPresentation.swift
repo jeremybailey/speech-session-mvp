@@ -100,32 +100,46 @@ public struct FounderSummaryPresentation: Sendable {
         for block in original.blocks {
             if case let .heading(title, level) = block, level == 2 { section = title; continue }
             guard section != "Appointment Preparation Brief", case let .bullet(text) = block else { continue }
-            let refs = matchingReferences(text, section: section)
-            let fields = StorySummaryDocument.topicAndNote(text)
-            let groups = Set(refs.compactMap(\.conditionGroup).filter { !$0.isEmpty })
-            let suppliedGroup = groups.count == 1 ? groups.first! : (fields.topic.isEmpty ? "Other recorded history" : fields.topic)
-            let period = refs.compactMap(\.timeLabel).first
-            let group = Self.handoffGroup(suppliedGroup, topic: fields.topic, section: section, episodeContext: [text, period].compactMap { $0 }.joined(separator: " "))
-            let metadata = datesByText[text]
-            var when = Self.when(text: text, metadata: metadata, period: period)
-            if section == "Comprehensive Health History" || section == "Condition-Specific Summary",
-               group != suppliedGroup, group == "Prior pregnancy, birth & postpartum" || group == "Pregnancy & birth",
-               let qualifier = suppliedGroup.components(separatedBy: " — ").dropFirst().last,
-               qualifier.range(of: #"(?i)\b(?:[12]\d{3}|first|second|third|trimester|postpartum|newborn|labou?r|birth)\b"#, options: .regularExpression) != nil,
-               !when.label.localizedCaseInsensitiveContains(qualifier), !text.localizedCaseInsensitiveContains(qualifier) {
-                when.label = when.label == "History" ? qualifier : when.label + " · " + qualifier
+            let matches = matchingReferences(text, section: section)
+            // Identically worded rows can come from different historical episodes.
+            // Partition their source metadata before projecting them into broader headings.
+            let historical = section == "Condition-Specific Summary" || section == "Comprehensive Health History"
+            var sets: [[StorySummaryPointReference]] = []
+            if historical {
+                var positions: [String?: Int] = [:]
+                for ref in matches {
+                    if let index = positions[ref.conditionGroup] { sets[index].append(ref) }
+                    else { positions[ref.conditionGroup] = sets.count; sets.append([ref]) }
+                }
             }
-            let statuses = Set(refs.compactMap(\.careStatus))
-            let displayedText: String
-            if section == "Care Coordination Summary" {
-                let anonymous = ["referring colleague", "headache clinician", "antenatal follow-up", "previous midwife", "home-birth midwives", "home birth midwives"]
-                if anonymous.contains(fields.topic.lowercased()) { continue }
-                if fields.note.range(of:#"(?i)\b(?:recommended|suggested|proposed|considering|not booked|never seen)\b"#,options:.regularExpression) != nil,
-                   fields.note.range(of:#"(?i)\b(?:treated|consulted|attended|received care|previously saw)\b"#,options:.regularExpression) == nil { continue }
-                displayedText = Self.cleanProviderText(text)
-            } else { displayedText = text }
-            let row = Row(text: displayedText, group: group, date: when.label, sortDate: when.sort, status: statuses.count == 1 ? statuses.first! : "—", citations: Array(Set(refs.flatMap(\.citationIDs).filter { allowed.contains($0) })).sorted())
-            sections[section, default: []].append(row)
+            if sets.isEmpty { sets = [matches] }
+            for refs in sets {
+                let fields = StorySummaryDocument.topicAndNote(text)
+                let groups = Set(refs.compactMap(\.conditionGroup).filter { !$0.isEmpty })
+                let suppliedGroup = groups.count == 1 ? groups.first! : (fields.topic.isEmpty ? "Other recorded history" : fields.topic)
+                let period = refs.compactMap(\.timeLabel).first
+                let group = Self.handoffGroup(suppliedGroup, topic: fields.topic, section: section, episodeContext: [text, period].compactMap { $0 }.joined(separator: " "))
+                let metadata = datesByText[text]
+                var when = Self.when(text: text, metadata: metadata, period: period)
+                if section == "Comprehensive Health History" || section == "Condition-Specific Summary",
+                   group != suppliedGroup, group == "Prior pregnancy, birth & postpartum" || group == "Pregnancy & birth",
+                   let qualifier = suppliedGroup.components(separatedBy: " — ").dropFirst().last,
+                   qualifier.range(of: #"(?i)\b(?:[12]\d{3}|first|second|third|trimester|postpartum|newborn|labou?r|birth)\b"#, options: .regularExpression) != nil,
+                   !when.label.localizedCaseInsensitiveContains(qualifier), !text.localizedCaseInsensitiveContains(qualifier) {
+                    when.label = when.label == "History" ? qualifier : when.label + " · " + qualifier
+                }
+                let statuses = Set(refs.compactMap(\.careStatus))
+                let displayedText: String
+                if section == "Care Coordination Summary" {
+                    let anonymous = ["referring colleague", "headache clinician", "antenatal follow-up", "previous midwife", "home-birth midwives", "home birth midwives"]
+                    if anonymous.contains(fields.topic.lowercased()) { continue }
+                    if fields.note.range(of:#"(?i)\b(?:recommended|suggested|proposed|considering|not booked|never seen)\b"#,options:.regularExpression) != nil,
+                       fields.note.range(of:#"(?i)\b(?:treated|consulted|attended|received care|previously saw)\b"#,options:.regularExpression) == nil { continue }
+                    displayedText = Self.cleanProviderText(text)
+                } else { displayedText = text }
+                let row = Row(text: displayedText, group: group, date: when.label, sortDate: when.sort, status: statuses.count == 1 ? statuses.first! : "—", citations: Array(Set(refs.flatMap(\.citationIDs).filter { allowed.contains($0) })).sorted())
+                sections[section, default: []].append(row)
+            }
         }
         var result: [StorySummaryBlock] = []
         var sourceMap: [String: [String]] = [:]
