@@ -22,7 +22,7 @@ public struct FounderSummaryPresentation: Sendable {
     }
 
     public static let planHeaders = ["Item", "Detail", "Status", "Date"]
-    public static let medicationHeaders = ["Medication / supplement", "Purpose / recorded context", "Recorded date", "Practitioner / source"]
+    public static let medicationHeaders = ["Medication / supplement", "Condition / purpose", "Recorded date", "Practitioner / source"]
     public static let coordinationHeaders = ["Practitioner", "Practice & contact", "Reason for care"]
     public static let careTeamLegend = "A dash in Care team means the records do not link a practitioner or service to that item."
     public static let conditionHeaders = ["When", "Detail", "Care team"]
@@ -367,7 +367,7 @@ public struct FounderSummaryPresentation: Sendable {
             let assertion: String
         }
         struct MedicationRow {
-            var context: [String]
+            var purposes: [String]
             var topics: [String]
             var attributions: [String]
             var citations: Set<String>
@@ -409,25 +409,28 @@ public struct FounderSummaryPresentation: Sendable {
                     func firstValue(_ values: String?...) -> String? {
                         values.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
                     }
-                    let purpose = firstValue(clinical?.reasonStarted, field("Reason started"), field("Indication"), field("Purpose"))
-                    let quote = firstValue(clinical?.excerpt)
                     let instructions = firstValue(med?["instructions"], field("Recorded instructions"))
-                    var context: [String] = []
-                    func add(_ value: String?, label: String = "") {
-                        guard let value = firstValue(value),
-                              !context.contains(where: { $0.localizedCaseInsensitiveContains(value) }) else { return }
-                        context.append(label + value)
+                    let explicitPurpose = firstValue(clinical?.reasonStarted, field("Reason started"), field("Indication"), field("Purpose"))
+                    let purpose = explicitPurpose ?? Self.statedMedicationPurpose(instructions)
+                    let quote = firstValue(clinical?.excerpt)
+                    let wording = [instructions, quote].compactMap { $0 }
+                    // Keep qualifications with the drug, outside the indication column.
+                    if let qualification = Self.medicationQualification(wording, name: med?["name"] ?? title) {
+                        name += " · " + qualification
                     }
-                    add(purpose)
-                    // Keep the original qualification (including non-use or advice
-                    // against use) when it is a short, medication-specific assertion.
-                    if let quote, quote.count <= 320 { add("“" + quote + "”") }
-                    add(med?["uncertainty"], label: "Uncertainty: ")
-                    add(instructions)
-                    add(firstValue(med?["dose"], clinical?.dose, field("Recorded dose"), field("Dose")), label: "Recorded dose: ")
-                    add(firstValue(med?["frequency"], clinical?.frequency, field("Recorded frequency"), field("Frequency")), label: "Frequency: ")
-                    add(med?["duration"], label: "Duration: ")
-                    add(clinical?.reasonStopped, label: "Reason stopped: ")
+                    if let instructions,
+                       instructions.range(of: #"(?i)\b(?:if|unless|only when|as needed|as required)\b"#, options: .regularExpression) != nil,
+                       !name.localizedCaseInsensitiveContains(instructions) {
+                        name += " · " + instructions
+                    }
+                    let regimen = [
+                        firstValue(med?["dose"], clinical?.dose, field("Recorded dose"), field("Dose")),
+                        firstValue(med?["frequency"], clinical?.frequency, field("Recorded frequency"), field("Frequency")),
+                        med?["duration"]
+                    ].compactMap { $0 }
+                    if !regimen.isEmpty { name += " · Recorded: " + regimen.joined(separator: ", ") }
+                    if let stopped = firstValue(clinical?.reasonStopped) { name += " · Stopped: " + stopped }
+                    if let uncertainty = med?["uncertainty"] { name += " · " + uncertainty }
                     let timeline = evidence.timelineLabel
                     let recordDate = timeline.flatMap { $0.hasPrefix("Record: ") ? $0 : nil }
                     let when = firstValue(med?["recordDate"], field("Record date"), date, recordDate) ?? "—"
@@ -442,11 +445,11 @@ public struct FounderSummaryPresentation: Sendable {
                         }
                     }
                     let key = MedicationMention(name: name, date: when,
-                                                record: evidence.recordID, assertion: quote ?? context.joined(separator: "\n"))
+                                                record: evidence.recordID, assertion: quote ?? fact)
                     if medications[key] == nil { medicationOrder.append(key) }
-                    var entry = medications[key] ?? MedicationRow(context: [], topics: [], attributions: [], citations: [])
+                    var entry = medications[key] ?? MedicationRow(purposes: [], topics: [], attributions: [], citations: [])
                     if let provider, !entry.attributions.contains(provider) { entry.attributions.append(provider) }
-                    for value in context where !entry.context.contains(value) { entry.context.append(value) }
+                    if let purpose, !entry.purposes.contains(purpose) { entry.purposes.append(purpose) }
                     if purpose == nil {
                         for topic in clinical?.topicNames ?? [] where !entry.topics.contains(where: { $0.caseInsensitiveCompare(topic) == .orderedSame }) {
                             entry.topics.append(topic)
@@ -557,19 +560,51 @@ public struct FounderSummaryPresentation: Sendable {
         }
         if !medicationOrder.isEmpty {
             var medicationRows: [[String]] = []
+            var hasInferredPurpose = false
             for key in medicationOrder {
                 guard let entry = medications[key] else { continue }
-                var details = entry.context
-                if !entry.topics.isEmpty { details.insert("Record topic: " + entry.topics.joined(separator: ", "), at: 0) }
-                let cells = [key.name, details.isEmpty ? "—" : details.joined(separator: "\n"), key.date, entry.attributions.isEmpty ? "—" : entry.attributions.joined(separator: "\n")]
+                var purpose = entry.purposes.joined(separator: " / ")
+                if purpose.isEmpty {
+                    let topics = entry.topics.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                    if !topics.isEmpty {
+                        let label = topics.joined(separator: " / ")
+                        purpose = label.prefix(1).uppercased() + label.dropFirst() + "*"
+                        hasInferredPurpose = true
+                    }
+                }
+                let cells = [key.name, purpose.isEmpty ? "—" : purpose, key.date, entry.attributions.isEmpty ? "—" : entry.attributions.joined(separator: "\n")]
                 let link = cells.joined(separator: "\n")
                 if !medicationRows.contains(cells) { medicationRows.append(cells) }
                 sourceMap[link] = entry.citations.union(sourceMap[link] ?? []).sorted()
             }
             result.append(.heading("Medication history", level: 2))
+            if hasInferredPurpose { result.append(.paragraph("* Condition inferred from the medication’s linked record topic. Medication mentions include discussions and past use.")) }
             result.append(.table(headers: Self.medicationHeaders, rows: medicationRows))
         }
         blocks = result; dates = displayDates; sources = sourceMap
+    }
+
+    private static func statedMedicationPurpose(_ instruction: String?) -> String? {
+        guard let text = instruction?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        // Use an explicit goal or indication. Exclude schedules such as
+        // “for two weeks” and dose directions such as “for oral use”.
+        if text.range(of: #"(?i)^to (?:reduce|relieve|treat|prevent|control|improve|manage) .+"#, options: .regularExpression) != nil { return text }
+        guard text.lowercased().hasPrefix("for "),
+              text.range(of: #"(?i)\b(?:\d+|one|two|three|four|days?|weeks?|months?|hours?|minutes?|doses?|use|route|duration|now|as needed|external|oral|topical)\b"#, options: .regularExpression) == nil else { return nil }
+        let purpose = String(text.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !purpose.isEmpty else { return nil }
+        return purpose.prefix(1).uppercased() + purpose.dropFirst()
+    }
+
+    private static func medicationQualification(_ statements: [String], name: String) -> String? {
+        let product = NSRegularExpression.escapedPattern(for: name)
+        for text in statements {
+            if text.range(of: #"(?i)\b(?:do not|don['’]t) (?:use|take) (?:the )?"# + product + #"\b"#, options: .regularExpression) != nil {
+                return "Recorded advice: " + text
+            }
+            if text.range(of: #"(?i)\b(?:haven['’]t|have not|had not) (?:taken|started) (?:it|this) yet\b"#, options: .regularExpression) != nil { return "Not started at that visit" }
+        }
+        return nil
     }
 
     private static func interventionStatus(_ text: String, recordStatus: String?) -> String? {

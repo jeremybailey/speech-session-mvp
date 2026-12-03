@@ -368,10 +368,30 @@ final class FounderSummaryPresentationTests: XCTestCase {
         source.timelineLabel = "Record: May 6, 2025"
         summary.evidence.append(source)
         let report = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
-        let first = ["Example tablet", "Record topic: Mobility\n“Do not take the example tablet.”", "Record: May 6, 2025", "Patient reporting pharmacist"]
+        let first = ["Example tablet · Recorded advice: Do not take the example tablet.", "Mobility*", "Record: May 6, 2025", "Patient reporting pharmacist"]
         let second = ["Another tablet", "Documented indication", "2024-05", "Patient-linked: Dr. Lee"]
         XCTAssertTrue(report.blocks.contains(.table(headers: FounderSummaryPresentation.medicationHeaders, rows: [first, second])))
         XCTAssertEqual(report.sources[first.joined(separator: "\n")], ["med"])
+    }
+
+    func testMedicationPurposePrefersExplicitGoalsAndDoesNotTreatSchedulesAsIndications() {
+        var summary = groupedSummary([("Clinical Snapshot", "Mobility — improving", "Mobility", nil)])
+        summary.evidence.append(StoryEvidence(id: "m", text: """
+        Tablet A
+        Category: medications
+        Clinical evidence: {"reasonStarted":"Prevent recurrence","topicNames":["Pain"],"excerpt":"I took it yesterday."}
+
+        Tablet B
+        Category: medications
+        Recorded instructions: for two weeks
+
+        Tablet C
+        Category: medications
+        Recorded instructions: for joint pain
+        """, recordID: UUID(), title: "Visit"))
+        let report = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        XCTAssertTrue(report.blocks.contains(.table(headers: FounderSummaryPresentation.medicationHeaders,
+            rows: [["Tablet A","Prevent recurrence","—","—"],["Tablet B","—","—","—"],["Tablet C","Joint pain","—","—"]])))
     }
 
     func testFallbackSeparatesCareFromChartDetailAndRetainsTreatmentOutcomes() {
