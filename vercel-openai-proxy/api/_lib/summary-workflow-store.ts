@@ -428,7 +428,7 @@ export async function dispatchSummaries(){
   const due=(await db.query(`SELECT o.workflow_id FROM ai_summary_outbox o JOIN ai_summary_workflows w ON w.id=o.workflow_id WHERE o.available_at<=now()+interval '60 seconds' AND (o.lease_until IS NULL OR o.lease_until<now()) AND w.state=ANY($1::text[]) AND w.expires_at>now() ORDER BY o.available_at LIMIT 100 FOR UPDATE OF o SKIP LOCKED`,[active])).rows;
   const result=[];for(const r of due)result.push((await db.query("UPDATE ai_summary_outbox SET lease_until=GREATEST(now(),available_at)+interval '60 seconds',fence=fence+1 WHERE workflow_id=$1 RETURNING workflow_id,fence,available_at",[r.workflow_id])).rows[0]);return result;
  });
- for(const r of rows){try{await jobQueue.send(summaryTopic,{id:r.workflow_id},{idempotencyKey:`${r.workflow_id}:${r.fence}`,delaySeconds:Math.max(0,Math.min(60,Math.ceil((new Date(r.available_at).getTime()-Date.now())/1000))),retentionSeconds:604800});}catch{await database().query('UPDATE ai_summary_outbox SET lease_until=NULL WHERE workflow_id=$1 AND fence=$2',[r.workflow_id,r.fence]);}}
+ for(const r of rows){try{await jobQueue.send(summaryTopic,{id:r.workflow_id},{idempotencyKey:`${r.workflow_id}:${new Date(r.available_at).getTime()}:${r.fence}`,delaySeconds:Math.max(0,Math.min(60,Math.ceil((new Date(r.available_at).getTime()-Date.now())/1000))),retentionSeconds:604800});}catch{await database().query('UPDATE ai_summary_outbox SET lease_until=NULL WHERE workflow_id=$1 AND fence=$2',[r.workflow_id,r.fence]);}}
  return rows.length;
 }
 export async function cleanupSummaries(){
