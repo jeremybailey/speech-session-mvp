@@ -324,6 +324,32 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertFalse(view.blocks.contains(.bullet("Activity — limited")))
     }
 
+    @MainActor func testSavedEvidenceRestoresMedicationAndMissingCarePlanSections() throws {
+        var summary = groupedSummary([("Clinical Snapshot", "Mobility — walking improving", "Mobility", nil)])
+        let medication = """
+        Example tablet
+        Category: medications
+        Clinical evidence: {"medication":{"values":{"name":"Example tablet","strength":"5 mg","recordDate":"2025-09","clinician":"Dr. Lee"}},"reasonStarted":"Documented indication"}
+        """
+        let plan = """
+        Review mobility
+        Follow-up discussed, no appointment confirmed.
+        Category: followUp
+        Patient action status: Not explicitly adopted
+        """
+        summary.evidence.append(StoryEvidence(id: "m1", text: medication + "\n\n" + plan, recordID: UUID(), title: "Synthetic visit"))
+        summary.evidence.append(StoryEvidence(id: "m2", text: medication, recordID: UUID(), title: "Synthetic copy"))
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let medicationCells = ["Example tablet · 5 mg", "Documented indication", "2025-09", "Dr. Lee"]
+        XCTAssertTrue(view.blocks.contains(.table(headers: FounderSummaryPresentation.medicationHeaders, rows: [medicationCells])))
+        XCTAssertEqual(view.sources[medicationCells.joined(separator: "\n")], ["m1","m2"])
+        XCTAssertTrue(view.blocks.contains(.table(headers: ["Item","Detail","Status","Date"],
+                                                  rows: [["Review mobility","Follow-up discussed, no appointment confirmed.","—","—"]])))
+        let data = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
+        let pdf = try XCTUnwrap(PDFDocument(data: data)?.string)
+        for phrase in ["Care Plan & Interventions","Medication history","Example tablet","Dr. Lee"] { XCTAssertTrue(pdf.contains(phrase)) }
+    }
+
     func testSnapshotKeepsSeparateDatesStatusesAndSensitiveDetails() {
         var summary = groupedSummary([
             ("Clinical Snapshot", "Mobility — walking uphill now possible", "Mobility", "Active"),

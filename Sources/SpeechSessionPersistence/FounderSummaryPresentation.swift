@@ -3,6 +3,7 @@ import Foundation
 /// Read-only organization for the founder V1 handoff. Original statements and
 /// citations are retained; this layer never invents a diagnosis, date or status.
 public struct FounderSummaryPresentation: Sendable {
+    public static let medicationHeaders = ["Medication / supplement", "Condition / purpose", "Recorded date", "Practitioner"]
     public static let coordinationHeaders = ["Practitioner", "Practice & contact", "Reason for care"]
     public static let careTeamLegend = "A dash in Care team means the records do not link a practitioner or service to that item."
     public static let conditionHeaders = ["When", "Detail", "Care team"]
@@ -244,9 +245,17 @@ public struct FounderSummaryPresentation: Sendable {
             if fields.topic.count > providers[index].title.count { providers[index].title = fields.topic }
             let contacts = (summary.providerContacts ?? []).filter { Self.careTeamKey($0.name) == name }
             let organization = contacts.count == 1 ? contacts[0].organization : ""
+            if contacts.count == 1, let contact = contacts.first {
+                for (label, value) in [("", contact.organization), ("Address: ", contact.address ?? ""),
+                                       ("Phone: ", contact.phone), ("Email: ", contact.email)] where !value.isEmpty {
+                    let line = label + value
+                    if !providers[index].contact.contains(line) { providers[index].contact.append(line) }
+                }
+            }
             var reason: [String] = []
             for part in fields.note.components(separatedBy: ";").map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }) where !part.isEmpty {
                 let contact = (!organization.isEmpty && organization.caseInsensitiveCompare(part) == .orderedSame)
+                    || part.range(of: #"(?i)^(?:(?:phone|fax|tel)[: ]+)?\+?\d[\d ().–—-]{6,}\d$"#, options: .regularExpression) != nil
                     || part.range(of: #"(?i)^(?:phone|email|address|fax|practice|clinic|website):|^https?://|^[^\s@]+@[^\s@]+$"#, options: .regularExpression) != nil
                 if contact {
                     if !providers[index].contact.contains(part) { providers[index].contact.append(part) }
@@ -290,6 +299,48 @@ public struct FounderSummaryPresentation: Sendable {
                 }))
             }
         }
+        // Use the evidence frozen with this report, including older saved handoffs.
+        // Each fact has its own category, details, attribution and date. Do not
+        // borrow metadata from the neighbouring fact in the same cited record.
+        var medicationRows: [[String]] = []
+        let needsPlan = (sections["Care Plan & Interventions"] ?? []).isEmpty
+        for evidence in summary.evidence {
+            for fact in evidence.text.components(separatedBy: "\n\n") {
+                let lines = fact.components(separatedBy: .newlines)
+                guard let title = lines.first, !title.isEmpty,
+                      let boundary = lines.firstIndex(where: { $0.hasPrefix("Category: ") }), boundary > 0,
+                      !excludeSensitiveDetails || !StorySummarySharing.isSensitive(fact) else { continue }
+                let category = String(lines[boundary].dropFirst("Category: ".count))
+                guard category == "medications" || (needsPlan && ["carePlan", "followUp"].contains(category)) else { continue }
+                func field(_ label: String) -> String? {
+                    let prefix = label + ": "
+                    guard let line = lines.dropFirst(boundary + 1).first(where: { $0.hasPrefix(prefix) }) else { return nil }
+                    let value = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                    return value.isEmpty ? nil : value
+                }
+                let clinical = field("Clinical evidence").flatMap { try? JSONDecoder().decode(ClinicalEvidence.self, from: Data($0.utf8)) }
+                let date = field("Recorded date") ?? field("Clinical date")
+                if category == "medications" {
+                    let med = clinical?.medication
+                    var name = med?["name"] ?? title
+                    for value in [med?["strength"], med?["form"], med?["uncertainty"]].compactMap({ $0 }) where !name.localizedCaseInsensitiveContains(value) {
+                        name += " · " + value
+                    }
+                    let cells = [name, clinical?.reasonStarted ?? field("Indication") ?? field("Purpose") ?? "—",
+                                 date ?? med?["recordDate"] ?? "—", med?["clinician"] ?? clinical?.practitioner ?? field("Practitioner") ?? "—"]
+                    if !medicationRows.contains(cells) { medicationRows.append(cells) }
+                    let key = cells.joined(separator: "\n")
+                    sourceMap[key] = Array(Set((sourceMap[key] ?? []) + [evidence.id])).sorted()
+                } else {
+                    let detail = lines[1..<boundary].joined(separator: " ").trimmingCharacters(in: .whitespaces)
+                    let status = field("Patient action status").flatMap { $0 == "Not explicitly adopted" ? nil : $0 }
+                    let row = Row(text: title + " — " + (detail.isEmpty ? "—" : detail),
+                                  group: clinical?.conditionGroup ?? (category == "followUp" ? "Follow-up" : "Documented care"),
+                                  date: date ?? "History", sortDate: nil, status: status ?? "—", citations: [evidence.id])
+                    sections["Care Plan & Interventions", default: []].append(row)
+                }
+            }
+        }
         let care = unique(sections["Care Plan & Interventions"] ?? [])
         if !care.isEmpty {
             result.append(.heading("Care Plan & Interventions", level: 2))
@@ -311,6 +362,10 @@ public struct FounderSummaryPresentation: Sendable {
         if hasAbnormalLabs || !labs.isEmpty {
             result.append(.heading("Labs & Investigations", level: 2))
             for row in labs { result.append(.bullet(row.text)); remember(row) }
+        }
+        if !medicationRows.isEmpty {
+            result.append(.heading("Medication history", level: 2))
+            result.append(.table(headers: Self.medicationHeaders, rows: medicationRows))
         }
         blocks = result; dates = displayDates; sources = sourceMap
     }
