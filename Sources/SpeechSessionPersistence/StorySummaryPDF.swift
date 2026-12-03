@@ -26,9 +26,9 @@ public enum StorySummaryPDF {
             let spans: [CGFloat]
             switch headers.count {
             case 2: spans = headers == ["", ""] ? [3, 9] : [2, 10]
-            case 3 where headers == FounderSummaryPresentation.recordedPlanHeaders: spans = [8, 2, 2]
             case 3 where headers == FounderSummaryPresentation.coordinationHeaders: spans = [3, 4.5, 4.5]
             case 3: spans = headers == FounderSummaryPresentation.conditionHeaders ? [2, 7, 3] : [3, 7, 2]
+            case 4 where headers == FounderSummaryPresentation.planHeaders: spans = [2.4, 5.4, 2.3, 1.9]
             case 4 where headers == FounderSummaryPresentation.medicationHeaders: spans = [3, 4, 2, 3]
             case 4: spans = labTrends ? [3, 3, 4, 2] : [2, 5, 3, 2]
             default: return headers.map { _ in width / CGFloat(headers.count) }
@@ -192,9 +192,12 @@ public enum StorySummaryPDF {
             return (values, contentHeight + cellPadding)
         }
         func tableCell(_ text: String, column: Int, headers: [String]) -> NSAttributedString {
+            if headers == FounderSummaryPresentation.planHeaders {
+                return attributed(text, size: 9, bold: column == 0, color: ink)
+            }
             let date = headers[column] == "Date" || headers[column] == "When"
             return attributed(text, size: date ? Layout.dateTextSize : Layout.cellTextSize,
-                              bold: column == 0 && headers != FounderSummaryPresentation.recordedPlanHeaders, color: date ? secondary : ink)
+                              bold: column == 0, color: date ? secondary : ink)
         }
         func tableRowHeight(_ row: [String], headers: [String], widths: [CGFloat]) -> CGFloat {
             let content = row.prefix(headers.count).enumerated().map { column, text in
@@ -349,7 +352,7 @@ public enum StorySummaryPDF {
                 var following = heightToFirstContent(after: index)
                 if level == 2, value == "Labs & Investigations" {following=max(following,90)}
                 let snapshotGroup = level > 2 && section == "Clinical Snapshot"
-                try paragraph(value,size:level==2 ? 13:11,bold:true,color:snapshotGroup ? ink : accent,keepNext:following,highlighted:snapshotGroup,band:snapshotGroup)
+                try paragraph(value,size:level==2 ? 13:11,bold:true,color:(snapshotGroup || (level > 2 && section == "Care Plan & Interventions")) ? ink : accent,keepNext:following,highlighted:snapshotGroup,band:snapshotGroup)
                 if snapshotGroup, summary?.practitionerPolicy == "founder-v1" {
                     var rows: [[String]] = []
                     var rowDates: [String?] = []

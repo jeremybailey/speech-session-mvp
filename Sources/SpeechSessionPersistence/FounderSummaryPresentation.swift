@@ -14,9 +14,11 @@ public struct FounderSummaryPresentation: Sendable {
         var conditionGroup: String?
         var actionKind: String?
         var bodySystem: String?
+        var topicNames: [String]?
+        var excerpt: String?
     }
 
-    public static let recordedPlanHeaders = ["Documented action or follow-up", "Status", "Recorded date"]
+    public static let planHeaders = ["Item", "Detail", "Status", "Date"]
     public static let medicationHeaders = ["Medication / supplement", "Condition / purpose", "Recorded date", "Practitioner"]
     public static let coordinationHeaders = ["Practitioner", "Practice & contact", "Reason for care"]
     public static let careTeamLegend = "A dash in Care team means the records do not link a practitioner or service to that item."
@@ -356,6 +358,15 @@ public struct FounderSummaryPresentation: Sendable {
         // Each fact has its own category, details, attribution and date. Do not
         // borrow metadata from the neighbouring fact in the same cited record.
         var medicationRows: [[String]] = []
+        struct InterventionAssertion: Hashable {
+            let excerpt: String
+            let item: String
+            let group: String
+            let status: String
+            let date: String
+            let qualifiers: [String]
+        }
+        var recoveredActions: [InterventionAssertion: Int] = [:]
         let needsPlan = (sections["Care Plan & Interventions"] ?? []).isEmpty
         for evidence in summary.evidence {
             for fact in evidence.text.components(separatedBy: "\n\n") {
@@ -396,24 +407,63 @@ public struct FounderSummaryPresentation: Sendable {
                             || clinical?.reasonStopped?.isEmpty == false
                             || clinical?.actionKind == "homecare" else { continue }
                     let detail = lines[1..<boundary].joined(separator: " ").trimmingCharacters(in: .whitespaces)
-                    var action = instruction?.instruction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    if action.isEmpty { action = title }
-                    else if !action.localizedCaseInsensitiveContains(title),
-                            title.split(whereSeparator: \.isWhitespace).count <= 6 {
-                        action = title + " · " + action
-                    }
-                    for qualifier in [detail, instruction?.consideration, instruction?.directions, instruction?.schedule, instruction?.reviewTiming, clinical?.reasonStopped].compactMap({ $0 }) {
-                        guard !qualifier.isEmpty, !action.localizedCaseInsensitiveContains(qualifier) else { continue }
-                        if qualifier.localizedCaseInsensitiveContains(action) { action = qualifier }
-                        else { action += " · " + qualifier }
+                    let topics = (clinical?.topicNames ?? []).filter { !$0.isEmpty }
+                    let suppliedGroup = [clinical?.conditionGroup, topics.isEmpty ? nil : topics.joined(separator: " & "), clinical?.bodySystem]
+                        .compactMap { $0 }.first { !$0.isEmpty }
+                    let isFollowUp = category == "followUp" || instruction?.bucket == .followUp
+                    let kind = Self.interventionLabel(title, followUp: isFollowUp)
+                    let narrative = title + " " + detail
+                    let documented = Self.interventionStatus(narrative, recordStatus: recordStatus)
+                    // Rebuild handoff rows from decisions, trials, documented next
+                    // steps and actionable contingencies. A planned tag by itself
+                    // also covers equipment lists and general procedural teaching.
+                    let hasDecision = explicitStatus != nil || clinical?.reasonStopped?.isEmpty == false
+                        || documented != nil || clinical?.actionKind == "homecare"
+                    let hasInstruction = clinical?.medication != nil || clinical?.reasonStarted?.isEmpty == false
+                        || narrative.range(of: #"(?i)\b(?:dose|prescribed|titrate|discontinu\w*|reassess\w*|refer(?:red|ral)|return precautions)\b"#, options: .regularExpression) != nil
+                        || suppliedGroup != nil || instruction?.directions?.isEmpty == false
+                        || instruction?.schedule?.isEmpty == false || instruction?.reviewTiming?.isEmpty == false
+                    let followUp = isFollowUp && narrative.range(of: #"(?i)\b(?:review|reassess|call|book|schedul\w*|visit|follow[- ]?up|appointment)\b"#, options: .regularExpression) != nil
+                    guard hasDecision || hasInstruction || followUp ||
+                            (recordStatus == "planned" && date != nil) else { continue }
+                    let item = title.split(whereSeparator: \.isWhitespace).count <= 6 && !detail.isEmpty && wordingKey(detail) != wordingKey(title)
+                        ? title.trimmingCharacters(in: CharacterSet(charactersIn: ".")) : kind
+                    var parts: [String] = []
+                    for value in [title, instruction?.instruction, detail, instruction?.consideration, instruction?.directions,
+                                  instruction?.schedule, instruction?.reviewTiming, clinical?.reasonStopped].compactMap({ $0 }) {
+                        let key = CareInstructionPresentation.canonical(value)
+                        guard !key.isEmpty, key != CareInstructionPresentation.canonical(item),
+                              !parts.contains(where: { CareInstructionPresentation.canonical($0) == key }) else { continue }
+                        // Retain independent qualifiers. Only absorb a verbatim shorter field.
+                        if parts.contains(where: { $0.localizedCaseInsensitiveContains(value) }) { continue }
+                        parts.removeAll { value.localizedCaseInsensitiveContains($0) }
+                        parts.append(value)
                     }
                     let status: String
-                    if let explicitStatus { status = explicitStatus }
-                    else if recordStatus == "historical" { status = "Historical" }
-                    else if recordStatus == "conditional" { status = "Conditional" }
-                    else { status = "—" } // A recorded plan may be offered, booked or only discussed.
-                    let row = Row(text: action, group: "", date: date ?? "History",
-                                  sortDate: nil, status: status, citations: [evidence.id])
+                    if let explicitStatus { status = CareActionStatus(rawValue: explicitStatus)?.title ?? explicitStatus }
+                    else if let documented { status = documented }
+                    else if recordStatus == "historical" { status = "Past" }
+                    else if recordStatus == "conditional" { status = "Contingency" }
+                    else if recordStatus == "planned" { status = "Planned" }
+                    else { status = "—" }
+                    let system = Self.snapshotSystem(topic: title, group: "", evidence: [])
+                    let defaultGroup = Self.interventionGroup(narrative, followUp: isFollowUp, historical: recordStatus == "historical")
+                    let groupName = suppliedGroup ?? (system == "General & multisystem" ? defaultGroup : system)
+                    let group = groupName.prefix(1).uppercased() + groupName.dropFirst()
+                    let row = Row(text: item + " — " + (parts.isEmpty ? "—" : parts.joined(separator: " · ")),
+                                  group: group, date: date ?? "History", sortDate: nil, status: status, citations: [evidence.id])
+                    if let quote = clinical?.excerpt, !quote.isEmpty {
+                        let excerpt = CareInstructionPresentation.canonical(quote.replacingOccurrences(of: #"(?i)\bmm[- ]hmm\b"#, with: "", options: .regularExpression))
+                        let qualifiers = [detail, instruction?.consideration, instruction?.directions, instruction?.schedule,
+                                          instruction?.reviewTiming, clinical?.reasonStopped].compactMap { $0 }.filter { !$0.isEmpty }
+                        let key = InterventionAssertion(excerpt: excerpt, item: wordingKey(item), group: wordingKey(group),
+                                                        status: status, date: row.date, qualifiers: qualifiers)
+                        if let index = recoveredActions[key] {
+                            sections["Care Plan & Interventions"]?[index].citations.append(evidence.id)
+                            continue
+                        }
+                        recoveredActions[key] = sections["Care Plan & Interventions"]?.count ?? 0
+                    }
                     sections["Care Plan & Interventions", default: []].append(row)
                 }
             }
@@ -427,19 +477,17 @@ public struct FounderSummaryPresentation: Sendable {
                 if pregnancy(a.element.0) != pregnancy(b.element.0) { return pregnancy(a.element.0) }
                 return a.offset < b.offset
             }.map(\.element)
-            if needsPlan {
-                let rows = care.map { row -> [String] in
-                    let cells = [row.text, row.status, row.date == "History" ? "—" : row.date]
-                    sourceMap[cells.joined(separator: "\n")] = row.citations
-                    return cells
-                }
-                result.append(.table(headers: Self.recordedPlanHeaders, rows: rows))
-            }
-            for (group, rows) in grouped where !needsPlan {
+            result.append(.paragraph("Dates reflect when an item was documented or scheduled."))
+            for (group, rows) in grouped {
                 result.append(.heading(group, level: 3))
-                result.append(.table(headers: ["Item", "Detail", "Status", "Date"], rows: rows.map { row in
-                    remember(row); let fields = StorySummaryDocument.topicAndNote(row.text)
-                    return [fields.topic, fields.note, row.status, row.date == "History" ? "—" : row.date]
+                result.append(.table(headers: Self.planHeaders, rows: rows.map { row in
+                    remember(row)
+                    let fields = StorySummaryDocument.topicAndNote(row.text)
+                    let item = fields.topic.isEmpty ? Self.interventionLabel(fields.note, followUp: false) : fields.topic
+                    let cells = [item, fields.note, row.status, row.date == "History" ? "—" : row.date]
+                    let key = cells.joined(separator: "\n")
+                    sourceMap[key] = Array(Set((sourceMap[key] ?? []) + row.citations)).sorted()
+                    return cells
                 }))
             }
         }
@@ -453,6 +501,39 @@ public struct FounderSummaryPresentation: Sendable {
             result.append(.table(headers: Self.medicationHeaders, rows: medicationRows))
         }
         blocks = result; dates = displayDates; sources = sourceMap
+    }
+
+    private static func interventionStatus(_ text: String, recordStatus: String?) -> String? {
+        func mentions(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: [.caseInsensitive, .regularExpression]) != nil
+        }
+        if mentions(#"\b(?:was scheduled|is booked|booked for)\b"#) && !mentions(#"\b(?:not|thought|unsure|uncertain|cancelled)\b"#) { return "Scheduled" }
+        if mentions(#"\b(?:would probably be helpful|would consider|willing to try)\b"#) { return "Discussed" }
+        if recordStatus == "historical", mentions(#"\b(?:tried|trial|benefit|helped|stopped|discontinued|relief|response)\b"#) { return "Past" }
+        if recordStatus == "conditional", mentions(#"\b(?:if|unless|when)\b"#),
+           mentions(#"\b(?:monitor\w*|assessment|seek|return|call|treat\w*|induction|refer\w*|test\w*|dose|start|stop)\b"#) { return "Contingency" }
+        if mentions(#"\b(?:would consider|willing to try|would like to try|consider taking|consider seeing)\b"#) { return "Discussed" }
+        if mentions(#"\b(?:will continue|will start|will stop|agreed to)\b"#) { return "Planned" }
+        return nil
+    }
+
+    private static func interventionGroup(_ text: String, followUp: Bool, historical: Bool) -> String {
+        let groups = [
+            ("Pelvic floor", #"\bpelvic[- ]floor\b|\bkegels?\b"#),
+            ("Pregnancy & birth", #"\b(?:labou?r|midwi(?:fe|ves)|prenatal|antenatal|fetal|newborn|membranes rupture|gestational)\b"#),
+            ("Wellbeing & support", #"\bcounsell?ing\b"#),
+            ("Medications & supplements", #"\b(?:dose|tablet|aspirin|medication|supplement)\b"#),
+            ("Physical therapy & self-care", #"\b(?:belt|manual therapy|exercises?|cold pack|heating pad)\b"#)
+        ]
+        return groups.first { text.range(of: $0.1, options: [.regularExpression, .caseInsensitive]) != nil }?.0
+            ?? (followUp ? "Follow-up" : historical ? "Prior treatment trials" : "Other documented care")
+    }
+
+    private static func interventionLabel(_ text: String, followUp: Bool) -> String {
+        let label = RecordDetailTagLabel.make(text)
+        if followUp, ["Weeks", "Days", "Midwife", "Call", "Appointment"].contains(label) { return "Follow-up" }
+        if label != "…" { return label }
+        return followUp ? "Follow-up" : "Intervention"
     }
 
     private static func careTeam(for item: String, knownNames: [String], patientName: String?, citedEvidence: [String]) -> [String] {

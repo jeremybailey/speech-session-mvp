@@ -345,8 +345,8 @@ final class FounderSummaryPresentationTests: XCTestCase {
         let medicationCells = ["Example tablet · 5 mg", "Documented indication", "2025-09", "Dr. Lee"]
         XCTAssertTrue(view.blocks.contains(.table(headers: FounderSummaryPresentation.medicationHeaders, rows: [medicationCells])))
         XCTAssertEqual(view.sources[medicationCells.joined(separator: "\n")], ["m1","m2"])
-        XCTAssertTrue(view.blocks.contains(.table(headers: FounderSummaryPresentation.recordedPlanHeaders,
-                                                  rows: [["Review mobility · Follow-up discussed, no appointment confirmed.","—","—"]])))
+        XCTAssertTrue(view.blocks.contains(.table(headers: FounderSummaryPresentation.planHeaders,
+                                                  rows: [["Review mobility","Follow-up discussed, no appointment confirmed.","—","—"]])))
         let data = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
         let pdf = try XCTUnwrap(PDFDocument(data: data)?.string)
         for phrase in ["Care Plan & Interventions","Medication history","Example tablet","Dr. Lee"] { XCTAssertTrue(pdf.contains(phrase)) }
@@ -367,12 +367,28 @@ final class FounderSummaryPresentationTests: XCTestCase {
         }
         let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
         let rows = view.blocks.flatMap { block -> [[String]] in
-            if case let .table(headers, rows) = block, headers == FounderSummaryPresentation.recordedPlanHeaders { return rows }
+            if case let .table(headers, rows) = block, headers == FounderSummaryPresentation.planHeaders { return rows }
             return []
         }
-        XCTAssertEqual(rows, [["Review mobility","—","2025-04"],["Review mobility","—","2025-06"],
-                              ["Previous trial · Stopped due to discomfort","Historical","2024"]])
+        XCTAssertEqual(rows, [["Review mobility","—","Planned","2025-04"],["Review mobility","—","Planned","2025-06"],
+                              ["Previous trial","Stopped due to discomfort","Past","2024"]])
         XCTAssertEqual(view.sources[rows[1].joined(separator: "\n")], ["action1"])
+    }
+
+    func testRecoveredInterventionsGroupByConcernAndDistinguishTrialsFromSupplyLists() {
+        var summary = groupedSummary([("Clinical Snapshot", "Balance — improved", "Mobility", nil)])
+        let trial = "Brace trial\nStopped after discomfort.\nCategory: carePlan\nRecorded date: 2025-03\nClinical evidence: {\"topicNames\":[\"Ankle pain\"],\"excerpt\":\"I tried the brace and stopped after discomfort.\",\"careInstruction\":{\"recordStatus\":\"historical\"}}"
+        for id in ["original", "copy"] {
+            summary.evidence.append(StoryEvidence(id: id, text: trial, recordID: UUID(), title: "Visit"))
+        }
+        let supplies = "Gather spare towels for the visit.\nCategory: carePlan\nClinical evidence: {\"careInstruction\":{\"recordStatus\":\"planned\"}}"
+        summary.evidence.append(StoryEvidence(id: "supplies", text: supplies, recordID: UUID(), title: "Visit"))
+        let report = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let cells = ["Brace trial", "Stopped after discomfort.", "Past", "2025-03"]
+        XCTAssertTrue(report.blocks.contains(.heading("Ankle pain", level: 3)))
+        XCTAssertTrue(report.blocks.contains(.table(headers: FounderSummaryPresentation.planHeaders, rows: [cells])))
+        XCTAssertEqual(report.sources[cells.joined(separator: "\n")], ["copy", "original"])
+        XCTAssertFalse(report.sources.values.contains(where: { $0.contains("supplies") }))
     }
 
     func testSingleHistoricalRowsKeepTheirConcernAndLinksWhenGrouped() {
