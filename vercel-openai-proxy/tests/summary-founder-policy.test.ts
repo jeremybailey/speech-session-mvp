@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {validateSummaryInput,summaryPayload,summaryPlan,validatePoints,summaryResult,auditSourceCoverageFailure,SummaryInput} from '../api/_lib/summary-workflow';
+import {validateSummaryInput,summaryPayload,summaryPlan,validatePoints,summaryResult,auditSourceCoverageFailure,repairSynthesisCoverage,SummaryInput} from '../api/_lib/summary-workflow';
 const input=():SummaryInput=>({id:randomUUID(),contract:'summary-workflow-v1',kind:'practitioner',template:'practitioner',target:'test',sourceRevision:'a',publicationRevision:'b',practitionerPolicy:'founder-v1',preparedDate:'2026-11-24',evidence:[{id:'e1',text:'About 10 years before September 2024, pelvic weakness. Physiotherapy helped partially.'}]});
 const base={heading:'Comprehensive Health History',text:'Pelvic weakness — about 10 years before September 2024',citationIDs:['e1'],topic:null,recipient:null,stance:null,subjectCitation:null,responseCitation:null,visitSection:null,conditionGroup:'Pelvic symptoms',careStatus:null,timeLabel:'10 years before September 2024'};
 test('founder trial opt-in is validated and legacy inputs stay unchanged',()=>{
@@ -75,4 +75,18 @@ test('source-only audit failure gets the existing bounded retry; invalid content
  const legacy={...p,practitionerPolicy:undefined};
  assert.equal(auditSourceCoverageFailure(raw,legacy,step,outputs),false);
  assert.equal(JSON.parse(summaryPayload(legacy,step,outputs,2).input as string).requiredSourceIDs,undefined);
+});
+
+test('synthesis recovery preserves distinct milestones and rejects foreign citations or broad omissions',()=>{
+ const p=input(),s={key:'final:synthesis',phase:'merge' as const,dependencies:['audit:0'],evidenceIDs:[]};
+ const earlier={...base,text:'Pelvic weakness — initial assessment'};
+ const later={...base,text:'Pelvic weakness — improved after treatment'};
+ const draft={...earlier,historyIDs:['history:0'],coordinationIDs:[]};
+ const outputs={'audit:0':[earlier,later]};
+ const repair=(points:unknown[])=>repairSynthesisCoverage(JSON.stringify({points}),p,s,outputs);
+ const repaired=repair([draft,draft]);
+ assert.deepEqual(repaired?.map(point=>point.text),[earlier.text,later.text]);
+ assert.deepEqual(repaired?.map(point=>point.historyIDs),[['history:0'],['history:1']]);
+ assert.equal(repair([{...draft,citationIDs:['foreign']}]),undefined);
+ assert.equal(repair([{...draft,heading:'Clinical Snapshot',historyIDs:[]}]),undefined);
 });

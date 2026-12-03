@@ -7,7 +7,7 @@ import {runJob} from './worker';
 import {mayReplaceUnconfirmedStep} from './summary-retry-policy';
 import {summaryOutputRecoveryLimit} from './output-policy';
 import {jobQueue} from './queue';
-import {canonical,digest,validateSummaryInput,admissionSummaryPlan,summaryPayload,validatePoints,repairAuditCoverage,auditCoverageReferenceFailure,auditSourceCoverageFailure,editorialRepairCandidate,applyEditorialRepair,snapshotRepairCandidate,snapshotRepairPayload,applySnapshotRepair,checkedPractitionerPublication,summaryResult,SummaryInput,Step,Point,confirmedSummaryProviderFailure,confirmedSummaryOutputLimit,isConcisePublicationStep} from './summary-workflow';
+import {canonical,digest,validateSummaryInput,admissionSummaryPlan,summaryPayload,validatePoints,repairSynthesisCoverage,repairAuditCoverage,auditCoverageReferenceFailure,auditSourceCoverageFailure,editorialRepairCandidate,applyEditorialRepair,snapshotRepairCandidate,snapshotRepairPayload,applySnapshotRepair,checkedPractitionerPublication,summaryResult,SummaryInput,Step,Point,confirmedSummaryProviderFailure,confirmedSummaryOutputLimit,isConcisePublicationStep} from './summary-workflow';
 const active=['queued','running','retry_scheduled'];
 const outputRecoveryCode='summary_output_limit_retry';
 
@@ -255,6 +255,10 @@ export async function resumeSummary(owner:string,id:string,expectedRevision?:num
   const repairStep=p?.plan.find((step:Step)=>step.key===last?.key);
   if(expectedRevision!==undefined&&repairStep&&last&&unfinished.every((row:any)=>row===last||row.state==='queued')
     &&last.job_state==='completed'&&!last.output&&w.calls<w.max_calls){
+   if(last.attempt>=3 && repairSynthesisCoverage(last.result?.output,p.input,repairStep,outputs)){
+    await db.query("UPDATE ai_summary_workflows SET state='queued',error_code=NULL,retry_at=NULL,revision=revision+1 WHERE id=$1",[id]);
+    await wake(db,id);return {id,state:'queued'};
+   }
    const candidate=snapshotRepairCandidate(last.result?.output,p.input,repairStep,outputs);
    if(candidate){
     await db.query("UPDATE ai_summary_steps SET state='queued',attempt=attempt+1,job_id=NULL,error_code=NULL,output=$3 WHERE workflow_id=$1 AND key=$2",[id,last.key,jsonbPayload(candidate)]);
@@ -335,7 +339,7 @@ export async function advanceSummary(id:string):Promise<string[]>{return transac
    try {const step=plan.find(s=>s.key===row.key)!;const result=row.output?.kind==='snapshot-repair'?applySnapshotRepair(row.result?.output,row.output,input,step,outputs):row.output?applyEditorialRepair(row.result?.output,row.output,input,step,outputs,true):validatePoints(row.result?.output,input,step,outputs);outputs[row.key]=result;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3 WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(result)]);continue;}
    catch {
     const step=plan.find(s=>s.key===row.key)!;
-    const repaired=repairAuditCoverage(row.result?.output,input,step,outputs);
+    const repaired=repairAuditCoverage(row.result?.output,input,step,outputs) ?? (!row.output && row.attempt>=3 ? repairSynthesisCoverage(row.result?.output,input,step,outputs) : undefined);
     if(repaired){outputs[row.key]=repaired;row.state='completed';await db.query("UPDATE ai_summary_steps SET state='completed',output=$3,error_code=NULL WHERE workflow_id=$1 AND key=$2",[id,row.key,jsonbPayload(repaired)]);continue;}
     failure='invalid_summary_output';
     if(!row.output && w.calls<w.max_calls){

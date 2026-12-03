@@ -318,6 +318,42 @@ export function repairAuditCoverage(raw:string,p:SummaryInput,s:Step,outputs:Rec
   if(restored)return validatePoints(JSON.stringify(parsed),p,s,outputs);
  }catch {return;}
 }
+// Reconcile a completed synthesis with its audited checklists. Only merge rows
+// with identical clinical content, metadata and citations. Restore an omitted
+// checklist item verbatim; the completed draft still passes all content checks.
+export function repairSynthesisCoverage(raw:string,p:SummaryInput,s:Step,outputs:Record<string,Point[]>):Point[]|undefined {
+ if(p.practitionerPolicy!==founderPolicy||p.kind!=='practitioner'||s.key!=='final:synthesis')return;
+ try {
+  const incoming:Point[]=JSON.parse(raw).points;
+  if(!Array.isArray(incoming)||!incoming.length||incoming.length>pointLimit(p,s))return;
+  const unique=new Map<string,Point>();
+  for(const point of incoming){
+   if(!Array.isArray(point.historyIDs)||!Array.isArray(point.coordinationIDs))return;
+   const identity=canonical(sourcePoint(point));
+   const existing=unique.get(identity);
+   if(!existing){unique.set(identity,point);continue;}
+   existing.historyIDs=[...new Set([...existing.historyIDs!,...point.historyIDs])];
+   existing.coordinationIDs=[...new Set([...existing.coordinationIDs!,...point.coordinationIDs])];
+  }
+  const points=[...unique.values()];
+  let changed=points.length!==incoming.length;
+  let missing=0;
+  for(const [field,heading,prefix] of [['historyIDs','Comprehensive Health History','history'],['coordinationIDs','Care Coordination Summary','coordination']] as const){
+   const required=coveragePoints(p,s,outputs,heading);
+   for(const [i,original] of required.entries()){
+    const id=prefix+':'+i;
+    if(points.some(point=>point[field]?.includes(id)))continue;
+    if(++missing>1)return;
+    const same=points.find(point=>canonical(sourcePoint(point))===canonical(sourcePoint(original)));
+    if(same)same[field]!.push(id);
+    else points.push({...sourcePoint(original),historyIDs:field==='historyIDs'?[id]:[],coordinationIDs:field==='coordinationIDs'?[id]:[]});
+    changed=true;
+   }
+  }
+  if(changed)return validatePoints(JSON.stringify({points}),p,s,outputs,true);
+ }catch{return;}
+}
+
 function practitionerPointStyleValid(point:Point):boolean {
  const prose=/\b(?:is|are|was|were|has been|have been|(?:patient|clinician|doctor|provider|practitioner|midwife|parent|caregiver)\s+(?:reports?|reported|describes?|described|states?|stated|says|said|notes?|noted|indicates?|indicated)|records list|notes describe|not documented)\b/i;
  if(!/^\S+(?:\s+\S+){0,5} — \S+(?:\s+\S+){0,15}$/.test(point.text)||/[;.]$/.test(point.text)||point.text.includes(';')||prose.test(point.text))return false;
