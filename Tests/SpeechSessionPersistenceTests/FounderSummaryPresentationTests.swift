@@ -274,6 +274,38 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertTrue(exported.contains("earlier unusual episode did not recur"))
     }
 
+    @MainActor func testConditionPregnancyHistoryAliasesShareOneTable() throws {
+        let summary = groupedSummary([
+            ("Condition-Specific Summary", "Fetal position — outcome uncertain", "Pregnancy — fetal position", nil),
+            ("Condition-Specific Summary", "Night cough — improving", "Pregnancy — cough and sleep", nil),
+            ("Comprehensive Health History", "Delivery — prolonged labour reported", "Pregnancy and birth history", nil),
+            ("Condition-Specific Summary", "Placenta — previously anterior", "Pregnancy — prior pregnancy", nil),
+            ("Condition-Specific Summary", "Birth pool — supplied by doula", "Prior pregnancy — birth", nil),
+            ("Condition-Specific Summary", "Vitamin K — oral form reported", "Prior pregnancy — newborn care", nil),
+            ("Condition-Specific Summary", "Follow-up — attended", "Previous pregnancy — 2021", nil),
+            ("Condition-Specific Summary", "Follow-up — attended", "Previous pregnancy — 2023", nil)
+        ])
+        let view = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let groups = view.blocks.compactMap { block -> String? in
+            if case let .heading(title, 3) = block { return title }
+            return nil
+        }
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertTrue(groups.contains { $0.hasSuffix(". Pregnancy & birth") })
+        XCTAssertTrue(groups.contains { $0.hasSuffix(". Prior pregnancy, birth & postpartum") })
+        let rows = view.blocks.flatMap { block -> [[String]] in
+            if case let .table(headers, rows) = block, headers == FounderSummaryPresentation.conditionHeaders { return rows }
+            return []
+        }
+        XCTAssertEqual(rows.count, 8)
+        XCTAssertEqual(Set(rows.filter { $0[1] == "Follow-up — attended" }.map { $0[0] }), ["2021", "2023"])
+        XCTAssertEqual(view.sources["Vitamin K — oral form reported"], ["e5"])
+        let pdf = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: nil)
+        let text = try XCTUnwrap(PDFDocument(data: pdf)?.string)
+        XCTAssertEqual(text.components(separatedBy: "Prior pregnancy, birth & postpartum").count, 2)
+        XCTAssertFalse(text.contains("Pregnancy — cough and sleep"))
+    }
+
     func testSnapshotKeepsSeparateDatesStatusesAndSensitiveDetails() {
         var summary = groupedSummary([
             ("Clinical Snapshot", "Mobility — walking uphill now possible", "Mobility", "Active"),

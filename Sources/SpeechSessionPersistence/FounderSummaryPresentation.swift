@@ -104,10 +104,17 @@ public struct FounderSummaryPresentation: Sendable {
             let fields = StorySummaryDocument.topicAndNote(text)
             let groups = Set(refs.compactMap(\.conditionGroup).filter { !$0.isEmpty })
             let suppliedGroup = groups.count == 1 ? groups.first! : (fields.topic.isEmpty ? "Other recorded history" : fields.topic)
-            let group = Self.handoffGroup(suppliedGroup, topic: fields.topic, section: section)
-            let metadata = datesByText[text]
             let period = refs.compactMap(\.timeLabel).first
-            let when = Self.when(text: text, metadata: metadata, period: period)
+            let group = Self.handoffGroup(suppliedGroup, topic: fields.topic, section: section, episodeContext: [text, period].compactMap { $0 }.joined(separator: " "))
+            let metadata = datesByText[text]
+            var when = Self.when(text: text, metadata: metadata, period: period)
+            if section == "Comprehensive Health History" || section == "Condition-Specific Summary",
+               group != suppliedGroup, group == "Prior pregnancy, birth & postpartum" || group == "Pregnancy & birth",
+               let qualifier = suppliedGroup.components(separatedBy: " — ").dropFirst().last,
+               qualifier.range(of: #"(?i)\b(?:[12]\d{3}|first|second|third|trimester|postpartum|newborn|labou?r|birth)\b"#, options: .regularExpression) != nil,
+               !when.label.localizedCaseInsensitiveContains(qualifier), !text.localizedCaseInsensitiveContains(qualifier) {
+                when.label = when.label == "History" ? qualifier : when.label + " · " + qualifier
+            }
             let statuses = Set(refs.compactMap(\.careStatus))
             let displayedText: String
             if section == "Care Coordination Summary" {
@@ -331,7 +338,7 @@ public struct FounderSummaryPresentation: Sendable {
             .trimmingCharacters(in:.whitespacesAndNewlines)
     }
 
-    private static func handoffGroup(_ supplied: String, topic: String, section: String) -> String {
+    private static func handoffGroup(_ supplied: String, topic: String, section: String, episodeContext: String) -> String {
         guard ["Clinical Snapshot", "Comprehensive Health History", "Condition-Specific Summary"].contains(section),
               !StorySummarySharing.isSensitive(supplied) else { return supplied }
         let parts = supplied.components(separatedBy: " — ")
@@ -340,6 +347,25 @@ public struct FounderSummaryPresentation: Sendable {
         let qualifier = parts.count == 2 ? parts[1].lowercased() : ""
         let repeatedPhase = ["current", "later", "recent"].contains { qualifier == $0 + " " + name }
         let priorBirth = ["prior pregnancy", "previous pregnancy", "prior pregnancy/postpartum", "prior pregnancy and birth"]
+        let pregnancyParent = ["pregnancy", "pregnancy & birth", "pregnancy and birth"].contains(name)
+        if section != "Clinical Snapshot" {
+            // Resolve the saved obstetric hierarchy before numbering the rows.
+            // Dates and phases stay with their findings; group names do not establish an outcome.
+            let historyNames = ["pregnancy history", "pregnancy and birth history", "pregnancy & birth history",
+                                "obstetric history"]
+            let previousEpisode = parts.dropFirst().contains { part in
+                part.range(of: #"(?i)^(?:prior|previous|past) (?:pregnancy|birth|delivery|postpartum)\b"#,
+                           options: .regularExpression) != nil
+            }
+            if priorBirth.contains(name) || name == "prior pregnancy, birth & postpartum" || (pregnancyParent && previousEpisode) {
+                return "Prior pregnancy, birth & postpartum"
+            }
+            if historyNames.contains(name) {
+                let explicitlyPrior = episodeContext.range(of: #"(?i)\b(?:(?:prior|previous) (?:pregnancy|labou?r|birth|delivery)|last time)\b"#, options: .regularExpression) != nil
+                return explicitlyPrior ? "Prior pregnancy, birth & postpartum" : "Pregnancy & birth"
+            }
+            if pregnancyParent { return "Pregnancy & birth" }
+        }
         if parts.count == 1 && priorBirth.contains(name) || name == "pregnancy" && qualifier == "prior birth" {
             return "Prior pregnancy, birth & postpartum"
         }
@@ -348,12 +374,9 @@ public struct FounderSummaryPresentation: Sendable {
             if supportTopics.contains(topic.lowercased()) { return "Wellbeing & support" }
             // Snapshot findings share a category even when the generator gives
             // each clinical topic its own qualifier under the pregnancy parent.
-            if ["pregnancy", "pregnancy & birth", "pregnancy and birth"].contains(name) {
+            if pregnancyParent {
                 return "Pregnancy & birth"
             }
-        }
-        if name == "pregnancy" && (parts.count == 1 || repeatedPhase || ["urinary symptoms", "fetal movement", "pelvic pain"].contains(qualifier)) {
-            return "Pregnancy & birth"
         }
         // Only collapse a redundant time label that repeats its own parent.
         // Named episodes, dated courses and qualifiers such as acute/chronic

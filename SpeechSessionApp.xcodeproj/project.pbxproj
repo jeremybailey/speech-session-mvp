@@ -701,7 +701,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SpeechSessionApp/SpeechSessionApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 274;
+				CURRENT_PROJECT_VERSION = 275;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SpeechSessionApp/Info.plist;
@@ -731,7 +731,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SpeechSessionApp/SpeechSessionApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 274;
+				CURRENT_PROJECT_VERSION = 275;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SpeechSessionApp/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
@@ -759,7 +759,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = VoiceMemoShareExtension/VoiceMemoShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 274;
+				CURRENT_PROJECT_VERSION = 275;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceMemoShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -785,7 +785,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = VoiceMemoShareExtension/VoiceMemoShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 274;
+				CURRENT_PROJECT_VERSION = 275;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceMemoShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -811,7 +811,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RecordingLiveActivityExtension/RecordingLiveActivityExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 274;
+				CURRENT_PROJECT_VERSION = 275;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecordingLiveActivityExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -837,7 +837,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RecordingLiveActivityExtension/RecordingLiveActivityExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 274;
+				CURRENT_PROJECT_VERSION = 275;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecordingLiveActivityExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -857,10 +857,10 @@
 			};
 			name = Release;
 		};
-		WADebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 274; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Debug; };
-		WARelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 274; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Release; };
-		WWDebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 274; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Debug; };
-		WWRelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 274; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Release; };
+		WADebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 275; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Debug; };
+		WARelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 275; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Release; };
+		WWDebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 275; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Debug; };
+		WWRelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 275; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
