@@ -29,7 +29,7 @@ public enum StorySummaryPDF {
             case 3 where headers == FounderSummaryPresentation.coordinationHeaders: spans = [3, 4.5, 4.5]
             case 3: spans = headers == FounderSummaryPresentation.conditionHeaders ? [2, 7, 3] : [3, 7, 2]
             case 4 where headers == FounderSummaryPresentation.planHeaders: spans = [2.4, 5.4, 2.3, 1.9]
-            case 4 where headers == FounderSummaryPresentation.medicationHeaders: spans = [3, 4, 2, 3]
+            case 4 where headers == FounderSummaryPresentation.medicationHeaders: spans = [2.3, 5.2, 2, 2.5]
             case 4: spans = labTrends ? [3, 3, 4, 2] : [2, 5, 3, 2]
             default: return headers.map { _ in width / CGFloat(headers.count) }
             }

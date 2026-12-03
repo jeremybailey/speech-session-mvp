@@ -352,6 +352,28 @@ final class FounderSummaryPresentationTests: XCTestCase {
         for phrase in ["Care Plan & Interventions","Medication history","Example tablet","Dr. Lee"] { XCTAssertTrue(pdf.contains(phrase)) }
     }
 
+    func testMedicationContextKeepsNegativeAdviceAndDistinguishesRecordDatesAndAttribution() {
+        var summary = groupedSummary([("Clinical Snapshot", "Mobility — improving", "Mobility", nil)])
+        var source = StoryEvidence(id: "med", text: """
+        Example tablet
+        Category: medications
+        Clinical evidence: {"topicNames":["Mobility"],"excerpt":"Do not take the example tablet.","sourceAttribution":"patient reporting pharmacist"}
+
+        Another tablet
+        Category: medications
+        Record date: 2024-05
+        Reason started: Documented indication
+        Patient-linked care provider: Dr. Lee
+        """, recordID: UUID(), title: "Visit")
+        source.timelineLabel = "Record: May 6, 2025"
+        summary.evidence.append(source)
+        let report = FounderSummaryPresentation(summary: summary, hasAbnormalLabs: false, patientName: nil)
+        let first = ["Example tablet", "Record topic: Mobility\n“Do not take the example tablet.”", "Record: May 6, 2025", "Patient reporting pharmacist"]
+        let second = ["Another tablet", "Documented indication", "2024-05", "Patient-linked: Dr. Lee"]
+        XCTAssertTrue(report.blocks.contains(.table(headers: FounderSummaryPresentation.medicationHeaders, rows: [first, second])))
+        XCTAssertEqual(report.sources[first.joined(separator: "\n")], ["med"])
+    }
+
     func testFallbackSeparatesCareFromChartDetailAndRetainsTreatmentOutcomes() {
         var summary = groupedSummary([("Clinical Snapshot", "Mobility — improving", "Mobility", nil)])
         let facts = [

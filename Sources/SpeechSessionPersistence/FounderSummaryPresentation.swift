@@ -9,6 +9,9 @@ public struct FounderSummaryPresentation: Sendable {
         var medication: StructuredMedication?
         var careInstruction: CareInstruction?
         var practitioner: String?
+        var sourceAttribution: String?
+        var dose: String?
+        var frequency: String?
         var reasonStarted: String?
         var reasonStopped: String?
         var conditionGroup: String?
@@ -19,7 +22,7 @@ public struct FounderSummaryPresentation: Sendable {
     }
 
     public static let planHeaders = ["Item", "Detail", "Status", "Date"]
-    public static let medicationHeaders = ["Medication / supplement", "Condition / purpose", "Recorded date", "Practitioner"]
+    public static let medicationHeaders = ["Medication / supplement", "Purpose / recorded context", "Recorded date", "Practitioner / source"]
     public static let coordinationHeaders = ["Practitioner", "Practice & contact", "Reason for care"]
     public static let careTeamLegend = "A dash in Care team means the records do not link a practitioner or service to that item."
     public static let conditionHeaders = ["When", "Detail", "Care team"]
@@ -357,7 +360,20 @@ public struct FounderSummaryPresentation: Sendable {
         // Use the evidence frozen with this report, including older saved handoffs.
         // Each fact has its own category, details, attribution and date. Do not
         // borrow metadata from the neighbouring fact in the same cited record.
-        var medicationRows: [[String]] = []
+        struct MedicationMention: Hashable {
+            let name: String
+            let date: String
+            let record: UUID?
+            let assertion: String
+        }
+        struct MedicationRow {
+            var context: [String]
+            var topics: [String]
+            var attributions: [String]
+            var citations: Set<String>
+        }
+        var medicationOrder: [MedicationMention] = []
+        var medications: [MedicationMention: MedicationRow] = [:]
         struct InterventionAssertion: Hashable {
             let excerpt: String
             let item: String
@@ -387,14 +403,57 @@ public struct FounderSummaryPresentation: Sendable {
                 if category == "medications" {
                     let med = clinical?.medication
                     var name = med?["name"] ?? title
-                    for value in [med?["strength"], med?["form"], med?["uncertainty"]].compactMap({ $0 }) where !name.localizedCaseInsensitiveContains(value) {
+                    for value in [med?["strength"], med?["form"]].compactMap({ $0 }) where !name.localizedCaseInsensitiveContains(value) {
                         name += " · " + value
                     }
-                    let cells = [name, clinical?.reasonStarted ?? field("Indication") ?? field("Purpose") ?? "—",
-                                 date ?? med?["recordDate"] ?? "—", med?["clinician"] ?? clinical?.practitioner ?? field("Practitioner") ?? "—"]
-                    if !medicationRows.contains(cells) { medicationRows.append(cells) }
-                    let key = cells.joined(separator: "\n")
-                    sourceMap[key] = Array(Set((sourceMap[key] ?? []) + [evidence.id])).sorted()
+                    func firstValue(_ values: String?...) -> String? {
+                        values.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
+                    }
+                    let purpose = firstValue(clinical?.reasonStarted, field("Reason started"), field("Indication"), field("Purpose"))
+                    let quote = firstValue(clinical?.excerpt)
+                    let instructions = firstValue(med?["instructions"], field("Recorded instructions"))
+                    var context: [String] = []
+                    func add(_ value: String?, label: String = "") {
+                        guard let value = firstValue(value),
+                              !context.contains(where: { $0.localizedCaseInsensitiveContains(value) }) else { return }
+                        context.append(label + value)
+                    }
+                    add(purpose)
+                    // Keep the original qualification (including non-use or advice
+                    // against use) when it is a short, medication-specific assertion.
+                    if let quote, quote.count <= 320 { add("“" + quote + "”") }
+                    add(med?["uncertainty"], label: "Uncertainty: ")
+                    add(instructions)
+                    add(firstValue(med?["dose"], clinical?.dose, field("Recorded dose"), field("Dose")), label: "Recorded dose: ")
+                    add(firstValue(med?["frequency"], clinical?.frequency, field("Recorded frequency"), field("Frequency")), label: "Frequency: ")
+                    add(med?["duration"], label: "Duration: ")
+                    add(clinical?.reasonStopped, label: "Reason stopped: ")
+                    let timeline = evidence.timelineLabel
+                    let recordDate = timeline.flatMap { $0.hasPrefix("Record: ") ? $0 : nil }
+                    let when = firstValue(med?["recordDate"], field("Record date"), date, recordDate) ?? "—"
+                    let linked = field("Patient-linked care provider").map { "Patient-linked: " + $0 }
+                    var provider = firstValue(med?["clinician"], clinical?.practitioner, field("Practitioner"), linked)
+                    if provider == nil, let attribution = firstValue(clinical?.sourceAttribution) {
+                        if attribution.caseInsensitiveCompare("clinician") == .orderedSame { provider = "Unnamed clinician" }
+                        else if attribution.caseInsensitiveCompare("patient") == .orderedSame { provider = "Patient report" }
+                        else if attribution.lowercased().hasPrefix("patient reporting "),
+                                attribution.range(of: #"(?i)\b(?:midwife|doctor|nurse|pharmacist|therapist)\b"#, options: .regularExpression) != nil {
+                            provider = attribution.prefix(1).uppercased() + attribution.dropFirst()
+                        }
+                    }
+                    let key = MedicationMention(name: name, date: when,
+                                                record: evidence.recordID, assertion: quote ?? context.joined(separator: "\n"))
+                    if medications[key] == nil { medicationOrder.append(key) }
+                    var entry = medications[key] ?? MedicationRow(context: [], topics: [], attributions: [], citations: [])
+                    if let provider, !entry.attributions.contains(provider) { entry.attributions.append(provider) }
+                    for value in context where !entry.context.contains(value) { entry.context.append(value) }
+                    if purpose == nil {
+                        for topic in clinical?.topicNames ?? [] where !entry.topics.contains(where: { $0.caseInsensitiveCompare(topic) == .orderedSame }) {
+                            entry.topics.append(topic)
+                        }
+                    }
+                    entry.citations.insert(evidence.id)
+                    medications[key] = entry
                 } else {
                     let instruction = clinical?.careInstruction
                     let explicitStatus = field("Patient action status").flatMap { $0 == "Not explicitly adopted" ? nil : $0 }
@@ -496,7 +555,17 @@ public struct FounderSummaryPresentation: Sendable {
             result.append(.heading("Labs & Investigations", level: 2))
             for row in labs { result.append(.bullet(row.text)); remember(row) }
         }
-        if !medicationRows.isEmpty {
+        if !medicationOrder.isEmpty {
+            var medicationRows: [[String]] = []
+            for key in medicationOrder {
+                guard let entry = medications[key] else { continue }
+                var details = entry.context
+                if !entry.topics.isEmpty { details.insert("Record topic: " + entry.topics.joined(separator: ", "), at: 0) }
+                let cells = [key.name, details.isEmpty ? "—" : details.joined(separator: "\n"), key.date, entry.attributions.isEmpty ? "—" : entry.attributions.joined(separator: "\n")]
+                let link = cells.joined(separator: "\n")
+                if !medicationRows.contains(cells) { medicationRows.append(cells) }
+                sourceMap[link] = entry.citations.union(sourceMap[link] ?? []).sorted()
+            }
             result.append(.heading("Medication history", level: 2))
             result.append(.table(headers: Self.medicationHeaders, rows: medicationRows))
         }
