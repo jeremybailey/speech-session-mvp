@@ -247,9 +247,9 @@ private struct IntroAgreementView: View {
                 Text("PILOT UPDATE")
                     .font(StoryDesignTokens.font(.caption, weight: .semibold)).tracking(2)
                     .foregroundStyle(BrandPalette.icon)
-                Text("Clearer summaries,\nready to share.")
+                Text("Your pilot update")
                     .font(StoryDesignTokens.pageTitle).fixedSize(horizontal: false, vertical: true)
-                Text("More useful summaries, with your records close at hand.")
+                Text("Prepare for your next appointment and capture it on iPhone or Apple Watch.")
                     .font(StoryDesignTokens.font(.body)).foregroundStyle(StoryDesignTokens.secondaryInk)
             }
             VStack(alignment: .leading, spacing: 18) {
@@ -258,9 +258,10 @@ private struct IntroAgreementView: View {
                     Spacer()
                     Text(releaseLabel).font(StoryDesignTokens.font(.caption)).foregroundStyle(StoryDesignTokens.secondaryInk)
                 }
-                releaseFeature("text.alignleft", "Choose how records are summarized", "Use Visit or Detailed summaries, or let Auto choose. Open linked details directly from each summary and correct them when needed.")
-                releaseFeature("doc.text", "Find your summaries in one place", "Open Summaries for your practitioner and care plan summaries. Preview a PDF before sharing it with your care team.")
-                releaseFeature("arrow.triangle.2.circlepath", "Keep summaries moving", "Submitted summaries can keep processing when you leave the app or lock your phone. If interrupted, retry to resume saved progress.")
+                releaseFeature("doc.text", "Redesigned practitioner summary", "We’re working directly with practitioners to make the summary more useful during visits. Preview your shareable PDF. Sensitive details are hidden by default, and you can choose to include them.")
+                releaseFeature("calendar.badge.clock", "Appointment reminders", "Connect Apple Calendar in Settings → Appointment reminders. Preview the next 90 days and choose which visits to be reminded about. Tap a reminder to open a new record.")
+                releaseFeature("applewatch", "Apple Watch recording", "After updating on iPhone, open CollectiveCare in TestFlight and install the watch app under Information. Add Collective Care → Record to your watch face for one-tap recording.")
+                releaseFeature("trash", "Swipe left to delete", "Swipe left on a record in your health history and tap Delete. Confirm to remove the record and its original files, or cancel to keep it.")
 
             }
         }

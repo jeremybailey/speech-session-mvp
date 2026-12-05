@@ -2,6 +2,13 @@
 
 Before uploading a pilot build, open the launch update on a returning test account and the agreement on a fresh test account. Check both in Light and Dark appearance: each enabled primary button must have a white label on the brand-red fill, including the confirmation label while accepting. Record the results as `launchCTALightModePassed` and `launchCTADarkModePassed` in the release evidence. A previously dismissed update screen does not count as a check.
 
+## TestFlight 1.0993 (307)
+
+- **Redesigned practitioner summary.** We’re working directly with practitioners to make the summary more useful during visits. Preview your shareable PDF. Sensitive details are hidden by default, and you can choose to include them.
+- **Appointment reminders.** Connect Apple Calendar in Settings → Appointment reminders. Preview the next 90 days and choose which visits to be reminded about. Tap a reminder to open a new record.
+- **Apple Watch recording.** After updating on iPhone, open CollectiveCare in TestFlight and install the watch app under Information. Add Collective Care → Record to your watch face for one-tap recording.
+- **Swipe left to delete.** Swipe left on a record in your health history and tap Delete. Confirm to remove the record and its original files, or cancel to keep it.
+
 ## TestFlight 1.0993 (258)
 
 - Practitioner summaries group history by condition. Tap source links to open the original records.
