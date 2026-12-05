@@ -188,7 +188,17 @@ final class FounderSummaryPresentationTests: XCTestCase {
         XCTAssertEqual(view.sources[shared], ["e0", "e2"])
         XCTAssertEqual(view.sources["Grip strength — improved"], ["e1", "e3"])
         let data = try StorySummaryPDF.renderSummary(summary, title: "Practitioner summary", patientName: "Synthetic Patient")
-        let pdf = try XCTUnwrap(PDFDocument(data: data)?.string)
+        let document = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(document.page(at: 0))
+        func leftEdge(_ label: String) throws -> CGFloat {
+            let text = try XCTUnwrap(page.string)
+            let range = text.range(of: label, options: .literal)
+            let selection = try XCTUnwrap(page.selection(for: NSRange(try XCTUnwrap(range), in: text)))
+            return selection.bounds(for: page).minX
+        }
+        XCTAssertEqual(try leftEdge("Musculoskeletal") - leftEdge("Clinical Snapshot"), 12, accuracy: 1)
+        XCTAssertEqual(try leftEdge("Walking tolerance") - leftEdge("Musculoskeletal"), 12, accuracy: 1)
+        let pdf = try XCTUnwrap(document.string)
         XCTAssertEqual(pdf.components(separatedBy: "uses cane outdoors").count, 2)
         XCTAssertTrue(pdf.contains("previously limited to five minutes"))
         XCTAssertTrue(pdf.contains("Contingency"))

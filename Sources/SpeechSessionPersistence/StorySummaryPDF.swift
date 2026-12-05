@@ -17,6 +17,7 @@ public enum StorySummaryPDF {
         static let sectionGap = spacing * 2
         static let paragraphGap: CGFloat = 7
         static let tableGap = spacing * 2
+        static let snapshotInset: CGFloat = 12
         static let cellInset: CGFloat = 4
         static let cellTextSize: CGFloat = 10
         static let dateTextSize: CGFloat = 7.5
@@ -148,7 +149,7 @@ public enum StorySummaryPDF {
                     size: 7.5, color: secondary))
                 value.append(tag)
             }
-            let inset: CGFloat = highlighted ? 12 : 0
+            let inset: CGFloat = highlighted ? Layout.snapshotInset : 0
             let indent: CGFloat = bullet ? 14 : 0
             let width = Layout.width - indent - inset * 2
             if bullet, let separator=string.range(of:" — ") {
@@ -210,16 +211,18 @@ public enum StorySummaryPDF {
             let firstHeight = tableRowHeight(first, headers: headers, widths: widths)
             return headerHeight + (firstHeight <= rowCapacity ? firstHeight : Layout.minimumRowHeight)
         }
-        func table(headers:[String],rows:[[String]],series:[StoryLabSeries]=[],rowDates:[String?]=[],accentStripe:Bool=false) throws {
+        func table(headers:[String],rows:[[String]],series:[StoryLabSeries]=[],rowDates:[String?]=[],accentStripe:Bool=false, leadingInset:CGFloat=0) throws {
             guard !headers.isEmpty, let first = rows.first else { return }
-            let widths = Layout.columns(headers, labTrends: !series.isEmpty)
+            var widths = Layout.columns(headers, labTrends: !series.isEmpty)
+            // Inset the topic below its group while keeping the detail column and right edge fixed.
+            widths[0] -= leadingInset
             let (headerValues, headerHeight) = tableHeader(headers, widths: widths)
             guard headerHeight < 220, widths.allSatisfy({ $0 > cellPadding }) else { throw StoryEditError.invalidMutation }
             func header() {
                 guard headerHeight > 0 else { return }
                 extendSnapshot(top:y,bottom:y-headerHeight)
                 context.setFillColor(wash);context.fill(CGRect(x:Layout.margin,y:y-headerHeight,width:Layout.width,height:headerHeight))
-                var x = Layout.margin
+                var x = Layout.margin + leadingInset
                 for column in headers.indices {
                     draw(headerValues[column],rect:CGRect(x:x+Layout.cellInset,y:y-headerHeight+Layout.cellInset,width:widths[column]-cellPadding,height:headerHeight-cellPadding));x+=widths[column]
                 }
@@ -263,7 +266,7 @@ public enum StorySummaryPDF {
                         context.setFillColor(accent)
                         context.fill(CGRect(x:46,y:y-rowHeight,width:2.5,height:rowHeight))
                     }
-                    var x = Layout.margin;var progressed=0
+                    var x = Layout.margin + leadingInset;var progressed=0
                     for column in values.indices {
                         if column == 2, chartHeight > 0, let trend {
                             drawChart?(trend,context,CGRect(x:x+Layout.cellInset,y:y-Layout.cellInset-chartHeight,width:widths[column]-cellPadding,height:chartHeight))
@@ -374,7 +377,7 @@ public enum StorySummaryPDF {
                             try paragraph(row[1], dateTag: rowDates[index], highlighted: true)
                         }
                     } else {
-                        try table(headers: ["", ""], rows: rows, rowDates: rowDates)
+                        try table(headers: ["", ""], rows: rows, rowDates: rowDates, leadingInset: Layout.snapshotInset * 2 - Layout.cellInset)
                     }
                 }
                 if level == 2 { snapshotActive = value == "Clinical Snapshot" }
