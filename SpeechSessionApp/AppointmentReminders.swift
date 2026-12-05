@@ -195,16 +195,27 @@ struct AppointmentItem: Identifiable {
         return saved.filter { $0.value > Date().timeIntervalSince1970 }
     }
     enum Tap { case confirm, record }
-    func consume(owner:String?) -> Tap? {
+    private func pendingTap(owner: String?) -> (key: String, id: String, expiry: Double, tap: Tap)? {
         guard let owner, let key = ownerKey, key == "cc.visit."+Self.hash(owner),
-              let pending = defaults.dictionary(forKey:key+".pending") else { return nil }
-        defaults.removeObject(forKey:key+".pending")
-        guard let id = pending["id"] as? String, let expiry = pending["expires"] as? Double, expiry > Date().timeIntervalSince1970,
-              (enabled || id.contains(".test.")), !recentResponses(key).keys.contains(id) else { return nil }
-        var seen = recentResponses(key)
-        seen[id] = expiry
-        defaults.set(seen,forKey:key+".consumed")
-        return pending["explicit"] as? Bool == true ? .record : .confirm
+              let pending = defaults.dictionary(forKey: key+".pending") else { return nil }
+        guard let id = pending["id"] as? String, let expiry = pending["expires"] as? Double,
+              expiry > Date().timeIntervalSince1970, enabled || id.contains(".test."),
+              recentResponses(key)[id] == nil else {
+            defaults.removeObject(forKey: key+".pending")
+            return nil
+        }
+        return (key, id, expiry, pending["explicit"] as? Bool == true ? .record : .confirm)
+    }
+
+    func hasPendingTap(owner: String?) -> Bool { pendingTap(owner: owner) != nil }
+
+    func consume(owner: String?) -> Tap? {
+        guard let pending = pendingTap(owner: owner) else { return nil }
+        var seen = recentResponses(pending.key)
+        seen[pending.id] = pending.expiry
+        defaults.set(seen, forKey: pending.key+".consumed")
+        defaults.removeObject(forKey: pending.key+".pending")
+        return pending.tap
     }
 }
 

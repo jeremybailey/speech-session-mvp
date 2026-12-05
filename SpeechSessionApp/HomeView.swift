@@ -43,6 +43,8 @@ struct HomeView: View {
     @ObservedObject private var appointmentReminders = AppointmentReminders.shared
     @State private var startingVisit = false
     @State private var confirmAppointmentRecording = false
+    private enum Drawer: Hashable { case settings, account }
+    @State private var visibleDrawers: Set<Drawer> = []
     @State private var showSettings = false
     @State private var showAccount = false
     @State private var pulseAnimation = false
@@ -188,12 +190,14 @@ struct HomeView: View {
             scanErrorMessage = nil
             Task { await processPhotoPickerItems(newItems) }
         }
-        .sheet(isPresented: $showAccount) {
+        .sheet(isPresented: $showAccount, onDismiss: { drawerDidDismiss(.account) }) {
             AccountSettingsView(isPresented: $showAccount)
+                .onAppear { visibleDrawers.insert(.account) }
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: { drawerDidDismiss(.settings) }) {
             SettingsView(isPresented: $showSettings, store: store, home: home, health: health,
                          transferIsAvailable: phase == .idle && !isConsumingPendingSharedImport && pendingSharedImportURL == nil, allowsStoryReset: storyRecords && !storyBusy && summaryStatus?.hasPrefix("Preparing ") != true)
+                .onAppear { visibleDrawers.insert(.settings) }
         }
         .fullScreenCover(isPresented: $showCameraCapture) {
             CameraCaptureView { image in
@@ -270,14 +274,14 @@ struct HomeView: View {
         .onChange(of: pendingSharedImportURL) { _, _ in
             Task { await consumePendingSharedImportIfNeeded() }
         }
-        .onChange(of: showSettings) { _, shown in
-            if !shown { Task { await consumePendingSharedImportIfNeeded() } }
-        }
-        .onChange(of: showAccount) { _, shown in
-            if !shown { Task { await consumePendingSharedImportIfNeeded() } }
-        }
         .onChange(of: health.isTransferringData) { _, transferring in
-            if !transferring { Task { await consumePendingSharedImportIfNeeded() } }
+            if !transferring {
+                consumeAppointmentTap()
+                Task { await consumePendingSharedImportIfNeeded() }
+            }
+        }
+        .onChange(of: confirmAppointmentRecording) { _, confirming in
+            if !confirming { Task { await consumePendingSharedImportIfNeeded() } }
         }
         .onChange(of: recording.errorMessage) { _, newValue in
             showRecordingError = newValue != nil
@@ -456,11 +460,26 @@ struct HomeView: View {
         let s = Int(t); return String(format: "%d:%02d", s / 60, s % 60)
     }
 
+    private func drawerDidDismiss(_ drawer: Drawer) {
+        visibleDrawers.remove(drawer)
+        consumeAppointmentTap()
+        Task { await consumePendingSharedImportIfNeeded() }
+    }
+
     private func consumeAppointmentTap() {
         guard storyRecords, scenePhase == .active, !health.isTransferringData,
+              appointmentReminders.hasPendingTap(owner: kindeAuth.accountID) else { return }
+        // A false sheet binding starts dismissal. Its presenter is free only after onDismiss.
+        if showSettings {
+            visibleDrawers.insert(.settings)
+            showSettings = false
+        }
+        if showAccount {
+            visibleDrawers.insert(.account)
+            showAccount = false
+        }
+        guard visibleDrawers.isEmpty,
               let tap = appointmentReminders.consume(owner: kindeAuth.accountID) else { return }
-        showSettings = false
-        showAccount = false
         guard captureRouter?.capture == nil, phase == .idle else { return }
         switch tap {
         case .record: startLiveRecording(intent: .clinicalVisit)
@@ -650,7 +669,8 @@ struct HomeView: View {
     // MARK: - Shared handoff (App Group audio + photo share extensions)
 
     private func consumePendingSharedImportIfNeeded() async {
-        guard !isConsumingPendingSharedImport, !showSettings, !showAccount, !health.isTransferringData else { return }
+        guard !isConsumingPendingSharedImport, !showSettings, !showAccount, visibleDrawers.isEmpty,
+              !confirmAppointmentRecording, !health.isTransferringData else { return }
         guard let sourceURL = pendingSharedImportURL else { return }
 
         isConsumingPendingSharedImport = true
