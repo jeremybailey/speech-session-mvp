@@ -42,7 +42,6 @@ struct HomeView: View {
 
     @ObservedObject private var appointmentReminders = AppointmentReminders.shared
     @State private var startingVisit = false
-    @State private var confirmAppointmentRecording = false
     private enum Drawer: Hashable { case settings, account }
     @State private var visibleDrawers: Set<Drawer> = []
     @State private var showSettings = false
@@ -258,10 +257,6 @@ struct HomeView: View {
             await consumePendingSharedImportIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("StoryLabAddRecord"))) { _ in if storyRecords && phase == .idle { captureRouter?.newCapture() } }
-        .alert("Record this appointment?", isPresented: $confirmAppointmentRecording) {
-            Button("Record appointment") { if phase == .idle { startLiveRecording(intent: .clinicalVisit) } }
-            Button("Cancel", role: .cancel) {}
-        }
         .onChange(of: appointmentReminders.signal, initial: true) { _, _ in consumeAppointmentTap() }
         .onReceive(NotificationCenter.default.publisher(for: .liveActivityStartRecording)) { _ in
             guard captureRouter?.capture == nil, !recording.isRecording, !recording.isFinishingWhisper, !recording.isTranscribingFile else { return }
@@ -279,9 +274,6 @@ struct HomeView: View {
                 consumeAppointmentTap()
                 Task { await consumePendingSharedImportIfNeeded() }
             }
-        }
-        .onChange(of: confirmAppointmentRecording) { _, confirming in
-            if !confirming { Task { await consumePendingSharedImportIfNeeded() } }
         }
         .onChange(of: recording.errorMessage) { _, newValue in
             showRecordingError = newValue != nil
@@ -479,12 +471,9 @@ struct HomeView: View {
             showAccount = false
         }
         guard visibleDrawers.isEmpty,
-              let tap = appointmentReminders.consume(owner: kindeAuth.accountID) else { return }
+              appointmentReminders.consume(owner: kindeAuth.accountID) else { return }
         guard captureRouter?.capture == nil, phase == .idle else { return }
-        switch tap {
-        case .record: startLiveRecording(intent: .clinicalVisit)
-        case .confirm: confirmAppointmentRecording = true
-        }
+        captureRouter?.newCapture()
     }
 
     private func startLiveRecording(intent: SessionEntryIntent) {
@@ -670,7 +659,7 @@ struct HomeView: View {
 
     private func consumePendingSharedImportIfNeeded() async {
         guard !isConsumingPendingSharedImport, !showSettings, !showAccount, visibleDrawers.isEmpty,
-              !confirmAppointmentRecording, !health.isTransferringData else { return }
+              !health.isTransferringData else { return }
         guard let sourceURL = pendingSharedImportURL else { return }
 
         isConsumingPendingSharedImport = true

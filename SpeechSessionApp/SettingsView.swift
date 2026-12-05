@@ -327,216 +327,10 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                NavigationLink("Appointment reminders") { AppointmentReminderSettings() }
-
-                Section {
-                    Label {
-                        Text("CollectiveCare helps capture and organize visit notes, but it is not medical advice. Review summaries for accuracy before using or sharing them.")
-                    } icon: {
-                        Image(systemName: "heart.text.square")
-                    }
-                    .font(StoryDesignTokens.font(.footnote))
-                    .foregroundStyle(StoryDesignTokens.secondaryInk)
-                } header: {
-                    Text("Beta Notice")
-                }
-
-
-                Section {
-                    NavigationLink("Export data") {
-                        SettingsDataTransferView(store: store, home: home, health: health, importing: false)
-                    }
-                    NavigationLink("Import data") {
-                        SettingsDataTransferView(store: store, home: home, health: health, importing: true)
-                    }
-                    if allowsStoryReset {
-                        Button("Clear health history…", role: .destructive) { confirmStoryReset = true }
-                            .disabled(!canReset)
-                            .alert("Clear history on this device?", isPresented: $confirmStoryReset) {
-                                Button("Cancel", role: .cancel) {}
-                                Button("Clear history", role: .destructive) { resetHistory() }
-                            } message: {
-                                Text("This removes your records, attachments, care plans, summaries and chats from this device. You’ll stay signed in. To restore later, first export a ZIP with originals and save it in Files.")
-                            }
-                    }
-                } header: { Text("Data transfer") }
-                footer: {
-                    Text("Share a password-protected export or replace this device’s history. Your sign-in does not change. Wait for recording and processing to finish before transferring.")
-                }
-                .disabled(!transferIsAvailable || health.isProcessing)
-
-                Section {
-                    Picker("Engine", selection: $backendRaw) {
-                        ForEach(availableTranscriptionBackends, id: \.rawValue) { backend in
-                            Text(backend.displayTitle).tag(backend.rawValue)
-                        }
-                    }
-                } header: {
-                    Text("Transcription Engine")
-                } footer: {
-                    Text(transcriptionPrivacyNote)
-                }
-
-                #if DEBUG
-                Section("Debug") {
-                    if !health.categoryReviews.isEmpty {
-                        NavigationLink("Review category changes") {WholeHistoryUpdateReviewView(health:health)}
-                    }
-                    NavigationLink("Update diagnostics") {
-                        List {
-                            Section("Health story") {
-                                LabeledContent("Overview", value: health.overviewIsCurrent ? "Current" : (health.displayedOverview == nil ? "Unavailable" : "Previous version"))
-                                if let notice = health.retainedRecordNotice {
-                                    Text(notice)
-                                }
-                                if let error = health.updateError { Text(error) }
-                                if let error = health.conditionNotice { Text(error) }
-                                if let error = health.overviewNotice { Text(error) }
-                            }
-                        }
-                        .storyListCanvas()
-                        .navigationTitle("Update diagnostics")
-                    }
-                }
-                #endif
-
-                Section {
-                    LabeledContent("Today", value: usageAmount(aiUsage?.tracking_start == nil ? nil : aiUsage?.today_nusd))
-                    LabeledContent("Last 48 hours", value: usageAmount(aiUsage?.tracking_start == nil ? nil : aiUsage?.last48_nusd))
-                    LabeledContent("Since tracking began", value: usageAmount(aiUsage?.tracking_start == nil ? nil : aiUsage?.lifetime_nusd))
-                    if let usage = aiUsage {
-                        NavigationLink("Usage details") {
-                            List {
-                                Section("Latest processing job") {
-                                    if let latest = usage.latest_job {
-                                        Text(latest.state)
-                                        LabeledContent("Workload", value: latest.workload_type ?? "Unknown")
-                                        LabeledContent("Estimated API cost", value: usageAmount(latest.cost_nusd))
-                                        LabeledContent("Records", value: latest.record_count.map(String.init) ?? "Unavailable")
-                                        LabeledContent("Retries", value: String(latest.retry_count))
-                                    } else { Text("No tracked processing yet") }
-                                }
-                                Section("By stage and model — since tracking began") {
-                                    ForEach(usage.breakdown, id: \.self) { Text($0).font(StoryDesignTokens.font(.footnote)) }
-                                }
-                                Section("Shared pilot budgets") {
-                                    ForEach(usage.budgets, id: \.id) { budget in
-                                        Text(budget.id)
-                                        LabeledContent("Used", value: usageAmount(budget.used_nusd))
-                                        LabeledContent("Reserved", value: usageAmount(budget.reserved_nusd))
-                                        LabeledContent("Remaining", value: usageAmount(budget.remaining_nusd))
-                                    }
-                                }
-                                Text("Unresolved charges: \(usage.unresolved_charges). These are not included in known costs; their budget remains reserved.")
-                            }
-                            .storyListCanvas().navigationTitle("AI usage")
-                        }
-                        Button("Copy usage report") { UIPasteboard.general.string = usage.report }
-                    }
-                    Button("Refresh usage") { Task { await refreshUsage() } }
-                } header: { Text("AI usage · Estimated API cost") }
-                footer: {
-                    Text("USD. Known costs exclude unresolved charges. Provider billing is authoritative. Infrastructure charges are separate. " +
-                         (aiUsage.map { "Tracking began: \($0.tracking_start ?? "Not started"). Last updated: \($0.updated_at)." } ?? "Unavailable. Historical costs have not been reconstructed.") +
-                         (usageIsStale ? " Cached figures; refresh unavailable." : ""))
-                }
-
-                if !capabilityProfile.supportsWhisperKit {
-                    Section {
-                        Toggle("WhisperKit on this device (experimental)", isOn: $whisperKitExperimentalUnlock)
-                    } footer: {
-                        Text(
-                            "Tiny is always available on this hardware. Turn on to also allow the Base model (more accurate, heavier). May be slow or run out of memory."
-                        )
-                    }
-                }
-
-                if let reason = capabilityProfile.whisperKitHardBlockReason(experimentalUnlocked: whisperKitExperimentalUnlock) {
-                    Section {
-                        Label(reason, systemImage: "exclamationmark.triangle")
-                            .font(StoryDesignTokens.font(.footnote))
-                            .foregroundStyle(StoryDesignTokens.secondaryInk)
-                    }
-                }
-
-                if selectedBackend == .onDeviceWhisperKit {
-                    Section {
-                        Picker("Model", selection: $whisperKitModel) {
-                            ForEach(availableWhisperKitModels, id: \.name) { m in
-                                Text(m.label).tag(m.name)
-                            }
-                        }
-                        .pickerStyle(.inline)
-                        .labelsHidden()
-                    } header: {
-                        Text("WhisperKit Model")
-                    }
-
-                    Section {
-                        modelStatusRow
-                    } header: {
-                        Text("Model Status")
-                    } footer: {
-                        Text("The model is downloaded once and cached on-device. The app prefetches your selected model in the background when possible; you can also download here.")
-                    }
-                    // Re-check whenever the selected model changes.
-                    .task(id: whisperKitModel) {
-                        await checkModelStatus()
-                    }
-                }
-
-                if usesOpenAI {
-                    #if DEBUG
-                    Section {
-                        SecureField("sk-… (debug only)", text: $openAIAPIKey)
-                            .textContentType(.password)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                            .autocorrectionDisabled()
-                    } header: {
-                        Text("OpenAI API Key (Debug)")
-                    } footer: {
-                        Text("Optional developer override. Release builds use your CollectiveCare account and organization proxy only.")
-                    }
-                    #endif
-                }
-
-                Section {
-                    Picker("Summary Engine", selection: Binding(
-                        get: { summaryBackendRaw },
-                        set: { choice in
-                            if choice == "onDevice", summaryBackendRaw != "onDevice" {
-                                showOnDeviceSummaryOptIn = true
-                            } else {
-                                summaryBackendRaw = choice
-                            }
-                        }
-                    )) {
-                        Text("OpenAI (cloud, recommended)").tag("openai")
-                        if #available(iOS 26.0, *) {
-                            Text("Apple Intelligence (on-device, opt-in)").tag("onDevice")
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                } header: {
-                    Text("Medical Summary Engine")
-                } footer: {
-                    Text(summaryPrivacyNote)
-                }
-                if summaryBackendRaw == "onDevice" {
-                    if #available(iOS 26.0, *) {
-                        if !OnDeviceSummaryService.isAvailable {
-                            Section {
-                                Label(OnDeviceSummaryService.unavailabilityReason, systemImage: "exclamationmark.triangle")
-                                    .font(StoryDesignTokens.font(.footnote))
-                                    .foregroundStyle(StoryDesignTokens.secondaryInk)
-                            }
-                        }
-                    }
-                }
+                settingsRows.listRowBackground(StoryDesignTokens.surface)
             }
             .storyListCanvas()
+            .foregroundStyle(StoryDesignTokens.ink, StoryDesignTokens.secondaryInk)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -561,7 +355,8 @@ struct SettingsView: View {
                 Text("Summary processing stays on this device. Large records can take substantially longer, and condition organization is unavailable in this mode. OpenAI cloud processing is recommended for the faster health-story workflow.")
             }
         }
-        .background(BrandPalette.canvas.ignoresSafeArea())
+        .tint(StoryDesignTokens.action)
+        .background(StoryDesignTokens.canvas.ignoresSafeArea())
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(health.isTransferringData)
@@ -585,6 +380,221 @@ struct SettingsView: View {
             aiUsage = nil
             normalizeSettingsForDevice()
             Task { await refreshUsage() }
+        }
+    }
+
+    @ViewBuilder private var settingsRows: some View {
+        NavigationLink {
+            AppointmentReminderSettings()
+        } label: {
+            Label("Appointment reminders", systemImage: "calendar.badge.clock")
+        }
+
+        Section {
+            Label {
+                Text("CollectiveCare helps capture and organize visit notes, but it is not medical advice. Review summaries for accuracy before using or sharing them.")
+            } icon: {
+                Image(systemName: "heart.text.square")
+            }
+            .font(StoryDesignTokens.font(.footnote))
+            .foregroundStyle(StoryDesignTokens.secondaryInk)
+        } header: {
+            Text("Beta Notice")
+        }
+
+
+        Section {
+            NavigationLink("Export data") {
+                SettingsDataTransferView(store: store, home: home, health: health, importing: false)
+            }
+            NavigationLink("Import data") {
+                SettingsDataTransferView(store: store, home: home, health: health, importing: true)
+            }
+            if allowsStoryReset {
+                Button("Clear health history…", role: .destructive) { confirmStoryReset = true }
+                    .disabled(!canReset)
+                    .alert("Clear history on this device?", isPresented: $confirmStoryReset) {
+                        Button("Cancel", role: .cancel) {}
+                        Button("Clear history", role: .destructive) { resetHistory() }
+                    } message: {
+                        Text("This removes your records, attachments, care plans, summaries and chats from this device. You’ll stay signed in. To restore later, first export a ZIP with originals and save it in Files.")
+                    }
+            }
+        } header: { Text("Data transfer") }
+        footer: {
+            Text("Share a password-protected export or replace this device’s history. Your sign-in does not change. Wait for recording and processing to finish before transferring.")
+        }
+        .disabled(!transferIsAvailable || health.isProcessing)
+
+        Section {
+            Picker("Engine", selection: $backendRaw) {
+                ForEach(availableTranscriptionBackends, id: \.rawValue) { backend in
+                    Text(backend.displayTitle).tag(backend.rawValue)
+                }
+            }
+        } header: {
+            Text("Transcription Engine")
+        } footer: {
+            Text(transcriptionPrivacyNote)
+        }
+
+        #if DEBUG
+        Section("Debug") {
+            if !health.categoryReviews.isEmpty {
+                NavigationLink("Review category changes") {WholeHistoryUpdateReviewView(health:health)}
+            }
+            NavigationLink("Update diagnostics") {
+                List {
+                    Section("Health story") {
+                        LabeledContent("Overview", value: health.overviewIsCurrent ? "Current" : (health.displayedOverview == nil ? "Unavailable" : "Previous version"))
+                        if let notice = health.retainedRecordNotice {
+                            Text(notice)
+                        }
+                        if let error = health.updateError { Text(error) }
+                        if let error = health.conditionNotice { Text(error) }
+                        if let error = health.overviewNotice { Text(error) }
+                    }
+                }
+                .storyListCanvas()
+                .navigationTitle("Update diagnostics")
+            }
+        }
+        #endif
+
+        Section {
+            LabeledContent("Today", value: usageAmount(aiUsage?.tracking_start == nil ? nil : aiUsage?.today_nusd))
+            LabeledContent("Last 48 hours", value: usageAmount(aiUsage?.tracking_start == nil ? nil : aiUsage?.last48_nusd))
+            LabeledContent("Since tracking began", value: usageAmount(aiUsage?.tracking_start == nil ? nil : aiUsage?.lifetime_nusd))
+            if let usage = aiUsage {
+                NavigationLink("Usage details") {
+                    List {
+                        Section("Latest processing job") {
+                            if let latest = usage.latest_job {
+                                Text(latest.state)
+                                LabeledContent("Workload", value: latest.workload_type ?? "Unknown")
+                                LabeledContent("Estimated API cost", value: usageAmount(latest.cost_nusd))
+                                LabeledContent("Records", value: latest.record_count.map(String.init) ?? "Unavailable")
+                                LabeledContent("Retries", value: String(latest.retry_count))
+                            } else { Text("No tracked processing yet") }
+                        }
+                        Section("By stage and model — since tracking began") {
+                            ForEach(usage.breakdown, id: \.self) { Text($0).font(StoryDesignTokens.font(.footnote)) }
+                        }
+                        Section("Shared pilot budgets") {
+                            ForEach(usage.budgets, id: \.id) { budget in
+                                Text(budget.id)
+                                LabeledContent("Used", value: usageAmount(budget.used_nusd))
+                                LabeledContent("Reserved", value: usageAmount(budget.reserved_nusd))
+                                LabeledContent("Remaining", value: usageAmount(budget.remaining_nusd))
+                            }
+                        }
+                        Text("Unresolved charges: \(usage.unresolved_charges). These are not included in known costs; their budget remains reserved.")
+                    }
+                    .storyListCanvas().navigationTitle("AI usage")
+                }
+                Button("Copy usage report") { UIPasteboard.general.string = usage.report }
+            }
+            Button("Refresh usage") { Task { await refreshUsage() } }
+        } header: { Text("AI usage · Estimated API cost") }
+        footer: {
+            Text("USD. Known costs exclude unresolved charges. Provider billing is authoritative. Infrastructure charges are separate. " +
+                 (aiUsage.map { "Tracking began: \($0.tracking_start ?? "Not started"). Last updated: \($0.updated_at)." } ?? "Unavailable. Historical costs have not been reconstructed.") +
+                 (usageIsStale ? " Cached figures; refresh unavailable." : ""))
+        }
+
+        if !capabilityProfile.supportsWhisperKit {
+            Section {
+                Toggle("WhisperKit on this device (experimental)", isOn: $whisperKitExperimentalUnlock)
+            } footer: {
+                Text(
+                    "Tiny is always available on this hardware. Turn on to also allow the Base model (more accurate, heavier). May be slow or run out of memory."
+                )
+            }
+        }
+
+        if let reason = capabilityProfile.whisperKitHardBlockReason(experimentalUnlocked: whisperKitExperimentalUnlock) {
+            Section {
+                Label(reason, systemImage: "exclamationmark.triangle")
+                    .font(StoryDesignTokens.font(.footnote))
+                    .foregroundStyle(StoryDesignTokens.secondaryInk)
+            }
+        }
+
+        if selectedBackend == .onDeviceWhisperKit {
+            Section {
+                Picker("Model", selection: $whisperKitModel) {
+                    ForEach(availableWhisperKitModels, id: \.name) { m in
+                        Text(m.label).tag(m.name)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("WhisperKit Model")
+            }
+
+            Section {
+                modelStatusRow
+            } header: {
+                Text("Model Status")
+            } footer: {
+                Text("The model is downloaded once and cached on-device. The app prefetches your selected model in the background when possible; you can also download here.")
+            }
+            // Re-check whenever the selected model changes.
+            .task(id: whisperKitModel) {
+                await checkModelStatus()
+            }
+        }
+
+        if usesOpenAI {
+            #if DEBUG
+            Section {
+                SecureField("sk-… (debug only)", text: $openAIAPIKey)
+                    .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                    .autocorrectionDisabled()
+            } header: {
+                Text("OpenAI API Key (Debug)")
+            } footer: {
+                Text("Optional developer override. Release builds use your CollectiveCare account and organization proxy only.")
+            }
+            #endif
+        }
+
+        Section {
+            Picker("Summary Engine", selection: Binding(
+                get: { summaryBackendRaw },
+                set: { choice in
+                    if choice == "onDevice", summaryBackendRaw != "onDevice" {
+                        showOnDeviceSummaryOptIn = true
+                    } else {
+                        summaryBackendRaw = choice
+                    }
+                }
+            )) {
+                Text("OpenAI (cloud, recommended)").tag("openai")
+                if #available(iOS 26.0, *) {
+                    Text("Apple Intelligence (on-device, opt-in)").tag("onDevice")
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: {
+            Text("Medical Summary Engine")
+        } footer: {
+            Text(summaryPrivacyNote)
+        }
+        if summaryBackendRaw == "onDevice" {
+            if #available(iOS 26.0, *) {
+                if !OnDeviceSummaryService.isAvailable {
+                    Section {
+                        Label(OnDeviceSummaryService.unavailabilityReason, systemImage: "exclamationmark.triangle")
+                            .font(StoryDesignTokens.font(.footnote))
+                            .foregroundStyle(StoryDesignTokens.secondaryInk)
+                    }
+                }
+            }
         }
     }
 

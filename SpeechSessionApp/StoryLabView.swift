@@ -1158,9 +1158,9 @@ struct StoryRecordsList:View {
         .onChange(of: narrative != nil && home.revision > 0, initial: true) { _, ready in
             if ready { FounderLoadAudit.mark("home-content-ready") }
         }
-        .confirmationDialog("Delete this record and its original files?", isPresented: Binding(
+        .alert("Delete this record and its original files?", isPresented: Binding(
             get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
-        ), titleVisibility: .visible, presenting: pendingDeletion) { record in
+        ), presenting: pendingDeletion) { record in
             Button("Delete record", role: .destructive) { delete(record) }
             Button("Cancel", role: .cancel) {}
         } message: { record in

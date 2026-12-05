@@ -50,7 +50,7 @@ struct AppointmentItem: Identifiable {
 
     func install() {
         center.delegate = self
-        let action = UNNotificationAction(identifier: Self.record, title: "Record appointment", options: [.foreground,.authenticationRequired])
+        let action = UNNotificationAction(identifier: Self.record, title: "Open new record", options: [.foreground,.authenticationRequired])
         let category = UNNotificationCategory(identifier: Self.category, actions:[action], intentIdentifiers:[])
         Task { var categories = await center.notificationCategories(); categories.update(with: category); center.setNotificationCategories(categories) }
         NotificationCenter.default.addObserver(self, selector:#selector(calendarChanged), name:.EKEventStoreChanged, object: events)
@@ -195,23 +195,22 @@ struct AppointmentItem: Identifiable {
             defer { completionHandler() }
             guard appointment, let start,
                   action == UNNotificationDefaultActionIdentifier || action == "cc.appointment.record" else { return }
-            remember(id: id, start: start, explicit: action == "cc.appointment.record")
+            remember(id: id, start: start)
         }
     }
-    private func remember(id:String,start:Double,explicit:Bool) {
+    private func remember(id:String,start:Double) {
         let fields = id.split(separator:".")
         guard fields.count >= 4, id.hasPrefix("cc.visit.") else { return }
         let key = fields.prefix(3).joined(separator:".")
         guard Date().timeIntervalSince1970 < start+3600 else { return }
-        defaults.set(["id":id,"expires":start+3600,"explicit":explicit],forKey:key+".pending")
+        defaults.set(["id":id,"expires":start+3600],forKey:key+".pending")
         signal += 1
     }
     private func recentResponses(_ key:String) -> [String:Double] {
         let saved = defaults.dictionary(forKey:key+".consumed") as? [String:Double] ?? [:]
         return saved.filter { $0.value > Date().timeIntervalSince1970 }
     }
-    enum Tap { case confirm, record }
-    private func pendingTap(owner: String?) -> (key: String, id: String, expiry: Double, tap: Tap)? {
+    private func pendingTap(owner: String?) -> (key: String, id: String, expiry: Double)? {
         guard let owner, let key = ownerKey, key == "cc.visit."+Self.hash(owner),
               let pending = defaults.dictionary(forKey: key+".pending") else { return nil }
         guard let id = pending["id"] as? String, let expiry = pending["expires"] as? Double,
@@ -220,18 +219,18 @@ struct AppointmentItem: Identifiable {
             defaults.removeObject(forKey: key+".pending")
             return nil
         }
-        return (key, id, expiry, pending["explicit"] as? Bool == true ? .record : .confirm)
+        return (key, id, expiry)
     }
 
     func hasPendingTap(owner: String?) -> Bool { pendingTap(owner: owner) != nil }
 
-    func consume(owner: String?) -> Tap? {
-        guard let pending = pendingTap(owner: owner) else { return nil }
+    func consume(owner: String?) -> Bool {
+        guard let pending = pendingTap(owner: owner) else { return false }
         var seen = recentResponses(pending.key)
         seen[pending.id] = pending.expiry
         defaults.set(seen, forKey: pending.key+".consumed")
         defaults.removeObject(forKey: pending.key+".pending")
-        return pending.tap
+        return true
     }
 }
 
@@ -246,50 +245,56 @@ struct AppointmentReminderSettings: View {
 
     var body: some View {
         List {
-            Section {
-                if reminders.readable {
-                    ForEach(reminders.calendars,id:\.calendarIdentifier) { calendar in
-                        Toggle(calendar.title,isOn:Binding(get:{ reminders.selection.contains(calendar.calendarIdentifier) },set:{ _ in reminders.select(calendar.calendarIdentifier) }))
-                    }
-                    if reminders.calendars.isEmpty { Text("No calendars are available on this iPhone.") }
-                } else {
-                    Button("Connect Apple Calendar") { Task { await reminders.access() } }
-                    Link("Open iPhone settings", destination:URL(string:UIApplication.openSettingsURLString)!)
-                }
-            } header: { Text("Calendars") } footer: { Text("Choose calendars to check for appointments. Event details stay on this iPhone.") }
-            Section {
-                Toggle("Remind me at appointment time",isOn:Binding(get:{ reminders.enabled },set:{ value in Task { await reminders.setEnabled(value) } }))
-                    .disabled(!reminders.enabled && (!reminders.readable || reminders.selection.isEmpty))
-                Button("Preview next 90 days") { reviewing = true; refreshID = UUID() }
-                    .disabled(!reminders.readable || reminders.selection.isEmpty)
-                Button("Send test reminder in 15 seconds") { Task { await reminders.testReminder() } }
-                if !reminders.notice.isEmpty { Text(reminders.notice).font(.footnote) }
-            }
-            if reviewing {
+            Group {
                 Section {
-                    Picker("Show",selection:$showSkipped) {
-                        Text("Would remind").tag(false)
-                        Text("Skipped").tag(true)
-                    }.pickerStyle(.segmented)
-                    let filtered = items.filter { (reminders.overrides[$0.id] ?? $0.suggested) != showSkipped }
-                    if loading { ProgressView() }
-                    else if filtered.isEmpty { Text("No matching events in the next 90 days.") }
-                    ForEach(filtered) { item in
-                        VStack(alignment:.leading,spacing:4) {
-                            Text(item.title)
-                            Text(item.start.formatted(date:.abbreviated,time:.shortened)).font(.footnote)
-                            Button(showSkipped ? "Remind me for this event" : "Skip this event") {
-                                let desired = showSkipped
-                                reminders.setOverride(desired == item.suggested ? nil : desired,for:item.id)
-                            }.font(.footnote)
+                    if reminders.readable {
+                        ForEach(reminders.calendars,id:\.calendarIdentifier) { calendar in
+                            Toggle(calendar.title,isOn:Binding(get:{ reminders.selection.contains(calendar.calendarIdentifier) },set:{ _ in reminders.select(calendar.calendarIdentifier) }))
                         }
+                        if reminders.calendars.isEmpty { Text("No calendars are available on this iPhone.") }
+                    } else {
+                        Button("Connect Apple Calendar") { Task { await reminders.access() } }
+                        Link("Open iPhone settings", destination:URL(string:UIApplication.openSettingsURLString)!)
                     }
-                } header: { Text("90-day preview") } footer: { Text("Previewing sends no alerts. Your choices apply when reminders are enabled.") }
+                } header: { Text("Calendars") } footer: { Text("Choose calendars to check for appointments. Event details stay on this iPhone.") }
+                Section {
+                    Toggle("Remind me at appointment time",isOn:Binding(get:{ reminders.enabled },set:{ value in Task { await reminders.setEnabled(value) } }))
+                        .disabled(!reminders.enabled && (!reminders.readable || reminders.selection.isEmpty))
+                    Button("Preview next 90 days") { reviewing = true; refreshID = UUID() }
+                        .disabled(!reminders.readable || reminders.selection.isEmpty)
+                    Button("Send test reminder in 15 seconds") { Task { await reminders.testReminder() } }
+                    if !reminders.notice.isEmpty { Text(reminders.notice).font(.footnote) }
+                }
+                if reviewing {
+                    Section {
+                        Picker("Show",selection:$showSkipped) {
+                            Text("Would remind").tag(false)
+                            Text("Skipped").tag(true)
+                        }.pickerStyle(.segmented)
+                        let filtered = items.filter { (reminders.overrides[$0.id] ?? $0.suggested) != showSkipped }
+                        if loading { ProgressView() }
+                        else if filtered.isEmpty { Text("No matching events in the next 90 days.") }
+                        ForEach(filtered) { item in
+                            VStack(alignment:.leading,spacing:4) {
+                                Text(item.title)
+                                Text(item.start.formatted(date:.abbreviated,time:.shortened)).font(.footnote)
+                                Button(showSkipped ? "Remind me for this event" : "Skip this event") {
+                                    let desired = showSkipped
+                                    reminders.setOverride(desired == item.suggested ? nil : desired,for:item.id)
+                                }.font(.footnote)
+                            }
+                        }
+                    } header: { Text("90-day preview") } footer: { Text("Previewing sends no alerts. Your choices apply when reminders are enabled.") }
+                }
+                if !reminders.selection.isEmpty || reminders.enabled {
+                    Button("Disconnect calendars",role:.destructive) { reminders.disconnect(); reviewing = false; items = [] }
+                }
             }
-            if !reminders.selection.isEmpty || reminders.enabled {
-                Button("Disconnect calendars",role:.destructive) { reminders.disconnect(); reviewing = false; items = [] }
-            }
+            .listRowBackground(StoryDesignTokens.surface)
         }
+        .storyListCanvas()
+        .foregroundStyle(StoryDesignTokens.ink, StoryDesignTokens.secondaryInk)
+        .tint(StoryDesignTokens.action)
         .navigationTitle("Appointment reminders")
         .task(id:refreshID) {
             guard reviewing else { return }

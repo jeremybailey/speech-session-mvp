@@ -394,13 +394,14 @@ struct SessionDetailView: View {
             Button("Use cloud transcription") { Task { await retrySource() } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("The saved audio will be sent through CollectiveCare’s service to OpenAI for transcription.") }
-        .confirmationDialog("Delete this record and its original files?", isPresented: $confirmDelete, titleVisibility: .visible) {
+        .alert("Delete this record and its original files?", isPresented: $confirmDelete) {
             Button("Delete record", role: .destructive) {
                 Task {
                     await home.delete(session: session)
                     if home.errorMessage == nil { await health.refresh(); dismiss() }
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: { Text("This removes the recording or document and the summary details created from it.") }
         .overlay(alignment: .top) {
             if summaryCopied {

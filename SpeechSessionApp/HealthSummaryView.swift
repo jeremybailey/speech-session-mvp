@@ -479,16 +479,15 @@ struct HealthSummaryView: View {
             case .combineContact(let id): ContactDuplicateSheet(memberID: id, model: model)
             }
         }
-        .confirmationDialog("Delete this record and its original files?", isPresented: Binding(
+        .alert("Delete this record and its original files?", isPresented: Binding(
             get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
-        ), titleVisibility: .visible) {
+        ), presenting: pendingDeletion) { session in
             Button("Delete record", role: .destructive) {
-                guard let session = pendingDeletion else { return }
                 pendingDeletion = nil
                 Task { await home.delete(session: session); await model.refresh() }
             }
             Button("Cancel", role: .cancel) { pendingDeletion = nil }
-        } message: { Text("This removes the original file and the summary details created from it.") }
+        } message: { _ in Text("This removes the original file and the summary details created from it.") }
         .confirmationDialog("Prepare your summary", isPresented: $showProcessingConsent, titleVisibility: .visible) {
             Button("Use cloud processing") { cloudConsent = true; prepare() }
             Button("Cancel", role: .cancel) {}
