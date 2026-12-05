@@ -173,14 +173,30 @@ struct AppointmentItem: Identifiable {
             notice = "Test reminder scheduled in 15 seconds. Lock your iPhone to try it."
         } catch { notice = "Couldn’t schedule the test reminder." }
     }
-    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification) async -> UNNotificationPresentationOptions {
-        notification.request.content.categoryIdentifier == "cc.appointment" ? [.banner,.sound] : []
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        let appointment = notification.request.content.categoryIdentifier == "cc.appointment"
+        Task { @MainActor in completionHandler(appointment ? [.banner, .sound] : []) }
     }
-    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse) async {
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let request = response.notification.request
-        guard request.content.categoryIdentifier == "cc.appointment", [UNNotificationDefaultActionIdentifier,"cc.appointment.record"].contains(response.actionIdentifier),
-              let start = request.content.userInfo["start"] as? Double else { return }
-        await remember(id:request.identifier,start:start,explicit:response.actionIdentifier == "cc.appointment.record")
+        let id = request.identifier
+        let appointment = request.content.categoryIdentifier == "cc.appointment"
+        let start = request.content.userInfo["start"] as? Double
+        let action = response.actionIdentifier
+        // UIKit finishes the notification interaction inside this completion handler.
+        Task { @MainActor in
+            defer { completionHandler() }
+            guard appointment, let start,
+                  action == UNNotificationDefaultActionIdentifier || action == "cc.appointment.record" else { return }
+            remember(id: id, start: start, explicit: action == "cc.appointment.record")
+        }
     }
     private func remember(id:String,start:Double,explicit:Bool) {
         let fields = id.split(separator:".")
