@@ -6,14 +6,17 @@ import SpeechSessionPersistence
 struct SpeechSessionAppApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appModel: AppModel
-    @StateObject private var kindeAuth = KindeAuthManager()
+    @StateObject private var kindeAuth: KindeAuthManager
 
     init() {
         FounderLoadAudit.mark("start")
         StoryDesignTokens.configureNavigationTypography()
         do {
             let store = try SessionStore.appDefault()
+            let auth = KindeAuthManager()
+            _kindeAuth = StateObject(wrappedValue: auth)
             _appModel = StateObject(wrappedValue: AppModel(store: store))
+            WatchInbox.shared.prepareForBackground(store: store, auth: auth)
         } catch {
             fatalError("Could not open saved entries: \(error)")
         }
@@ -27,6 +30,11 @@ struct SpeechSessionAppApp: App {
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        WatchInbox.shared.registerBackgroundProcessing()
+        return true
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting connectingSceneSession: UISceneSession,

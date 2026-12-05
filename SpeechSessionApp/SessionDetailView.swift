@@ -50,6 +50,7 @@ struct SessionDetailView: View {
     @EnvironmentObject private var health: HealthSummaryModel
     @EnvironmentObject private var auth: KindeAuthManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("speechSession.transcriptionBackend") private var transcriptionBackend = TranscriptionBackend.onDeviceWhisperKit.rawValue
     @AppStorage("speechSession.whisperKitModel") private var whisperModel = DeviceCapabilityProfile.tinyWhisperKitModel
     @AppStorage("speechSession.openaiAPIKey") private var apiKey = ""
@@ -111,6 +112,10 @@ struct SessionDetailView: View {
     private var session: Session {
         health.snapshot.sessions.first { $0.id == initialSession.id } ?? home.sessions.first { $0.id == initialSession.id } ?? initialSession
     }
+    private var sourceTextRecord: Session {
+        home.sessions.first { $0.id == session.id } ?? session
+    }
+
     private var recordFacts: [HealthFact] {
         let id = initialSession.id
         return health.facts.compactMap { $0.presentedFromRecord(id) }
@@ -172,7 +177,7 @@ struct SessionDetailView: View {
             }
         }
             if !(storyLab && selectedTab == .transcript) && !editingNote && captureWorker.active.contains(session.id) {
-                StoryThinkingStatus("Preparing summary…")
+                StoryThinkingStatus(watchTranscriptionStatus ?? "Preparing summary…")
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(.regularMaterial, in: Capsule())
@@ -186,17 +191,33 @@ struct SessionDetailView: View {
             else if session.recordSummaryWork != nil && !preparingCaptureSummary && session.capture?.pending != true {
                 Button("Retry unfinished summary") { regenerate(retryUnfinished: true) }.padding(8)
             } else if let capture = session.capture {
-                if preparingCaptureSummary { EmptyView() }
+                if let asset = unfinishedCaptureAudio, let status = captureWorker.backgroundStatus(assetID: asset.id) {
+                    Text(status).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk).padding(8)
+                } else if let asset = unfinishedCaptureAudio, captureWorker.pausedAudio.contains(asset.id) {
+                    Text(CaptureProcessing.pausedAudioMessage)
+                        .font(StoryDesignTokens.caption)
+                        .foregroundStyle(StoryDesignTokens.secondaryInk)
+                        .padding(8)
+                } else if preparingCaptureSummary || watchTranscriptionStatus != nil { EmptyView() }
+                else if let asset = unfinishedCaptureAudio, asset.isWatchRecording(recordID: session.id),
+                        CaptureProcessing.transcriptionBackend == .onDeviceWhisperKit, !capture.failedAssets.contains(asset.id),
+                        captureWorker.audioErrors[asset.id] == nil, captureWorker.errors[session.id] == nil {
+                    Text("Transcription queued")
+                        .font(StoryDesignTokens.caption)
+                        .foregroundStyle(StoryDesignTokens.secondaryInk)
+                        .padding(8)
+                }
                 else if !capture.failedAssets.isEmpty || captureWorker.errors[session.id] != nil || capture.pending || capture.needsRecordSummary == true {
                     VStack(spacing: 8) {
-                        if let reason = captureWorker.errors[session.id] {
+                        if let reason = captureWorker.errors[session.id] ?? watchRecordingAsset.flatMap({ captureWorker.audioErrors[$0.id] }) {
                             Text(reason)
                                 .font(StoryDesignTokens.caption)
                                 .foregroundStyle(StoryDesignTokens.secondaryInk)
                                 .multilineTextAlignment(.center)
                         }
-                        Button("Retry unfinished processing") {
-                            if capture.pending || !capture.failedAssets.isEmpty || captureWorker.errors[session.id] != nil { processCapture() }
+                        Button(watchRecordingAsset.map { capture.textByAsset[$0.id] == nil } == true ? "Retry transcription" : "Retry unfinished processing") {
+                            if let asset = unfinishedCaptureAudio, captureWorker.canContinueAudio(asset) { continueCaptureAudio(asset) }
+                            else if capture.pending || !capture.failedAssets.isEmpty || captureWorker.errors[session.id] != nil { processCapture() }
                             else { regenerate(retryUnfinished: true) }
                         }
                     }.padding(8)
@@ -267,7 +288,7 @@ struct SessionDetailView: View {
                         }
                         .disabled(copyableSummary.isEmpty)
                         Button("Edit record", systemImage: "pencil") { selectedTab = .transcript; beginNoteEdit(.title) }
-                        Button("View extracted data", systemImage: "doc.text.magnifyingglass") { rawDrawer = true }
+                        Button("View source text", systemImage: "doc.text") { rawDrawer = true }
                         Button("View details", systemImage: "list.bullet") {
                             selectedTab = .summary
                         }
@@ -307,6 +328,12 @@ struct SessionDetailView: View {
                 processCapture()
             }
         }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, let asset = unfinishedCaptureAudio,
+                  !asset.isWatchRecording(recordID: session.id), let capture = session.capture,
+                  capture.pending, !capture.failedAssets.contains(asset.id) else { return }
+            processCapture()
+        }
         .onChange(of: session.capture?.pending) { old, new in
             if old == true, new == false, !session.transcript.isEmpty,
                summaryBackend != "onDevice", !cloudSummaryConsent, auth.isSignedIn {
@@ -334,7 +361,7 @@ struct SessionDetailView: View {
             }
         }
         .sheet(isPresented: $rawDrawer) {
-            RawRecordSheet(record: session, directory: directory, store: store) {
+            RawRecordSheet(record: sourceTextRecord, directory: directory, store: store) {
                 await home.loadSessions()
                 await health.refresh()
                 if !health.isProcessing && session.capture?.pending != true { regenerate() }
@@ -497,8 +524,22 @@ struct SessionDetailView: View {
         }
     }
 
+    private var watchRecordingAsset: SessionSourceAsset? {
+        session.sourceAssets?.first { $0.isWatchRecording(recordID: session.id) }
+    }
+
+    private var watchTranscriptionStatus: String? {
+        guard let asset = watchRecordingAsset else { return nil }
+        if let progress = captureWorker.audioProgress[asset.id] { return progress }
+        if session.capture?.textByAsset[asset.id] == nil && captureWorker.active.contains(session.id) {
+            return "Preparing recording…"
+        }
+        return nil
+    }
+
     private var preparingCaptureSummary: Bool {
-        regeneratingRecord || captureWorker.active.contains(session.id) ||
+        if watchTranscriptionStatus != nil || (watchRecordingAsset != nil && session.transcript.isEmpty) { return false }
+        return regeneratingRecord || captureWorker.active.contains(session.id) ||
             (session.capture?.pending == true && captureWorker.errors[session.id] == nil)
     }
 
@@ -559,7 +600,9 @@ struct SessionDetailView: View {
                 if let keys = lastRemoval {
                     Button("Detail removed · Undo") { performVisibilityChange(keys, hide: false) }
                 }
-                if captureWorker.extractingDetails.contains(session.id) {
+                if let status = watchTranscriptionStatus {
+                    StoryThinkingStatus(status)
+                } else if captureWorker.extractingDetails.contains(session.id) {
                     StoryThinkingStatus("Extracting details…")
                 } else if preparingCaptureSummary {
                     StoryThinkingStatus(content.allSatisfy({ $0.text.isEmpty }) ? "Preparing summary…" : "Updating summary…")
@@ -961,6 +1004,19 @@ struct SessionDetailView: View {
         }
     }
 
+    private var unfinishedCaptureAudio: SessionSourceAsset? {
+        guard let capture = session.capture else { return nil }
+        return session.sourceAssets?.first { $0.kind == .audio && capture.textByAsset[$0.id] == nil }
+    }
+
+    private func continueCaptureAudio(_ asset: SessionSourceAsset) {
+        captureWorker.requestAudioContinuation(asset, recordID: session.id, store: store, auth: auth) {
+            await home.loadSessions()
+            await health.refresh()
+        }
+        processCapture()
+    }
+
     private func processCapture() {
         captureWorker.start(session, store: store, home: home, health: health, auth: auth)
     }
@@ -1267,6 +1323,11 @@ private struct RawRecordSheet: View {
                                     }
                                 }
                             } else { Text(asset.displayName).font(StoryDesignTokens.label) }
+                            if asset.kind == .audio, passages[asset.id]?.isEmpty == false {
+                                Text("Transcript")
+                                    .font(StoryDesignTokens.section)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
                             if usesSeparatePassages {
                                 passage(Binding(get: { passages[asset.id] ?? "" }, set: { passages[asset.id] = $0 }))
                             } else if assets.count == 1 && base.capture == nil {
@@ -1281,7 +1342,7 @@ private struct RawRecordSheet: View {
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
             }
-            .storyLoadIn().navigationTitle("Extracted data").navigationBarTitleDisplayMode(.inline)
+            .storyLoadIn().navigationTitle("Source text").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(editing ? "Discard edits" : "Close") { dismiss() }

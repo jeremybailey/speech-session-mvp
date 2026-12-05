@@ -7,39 +7,96 @@ import WatchKit
 struct WatchCaptureApp: App {
     @StateObject private var capture = WatchRecorder()
     @Environment(\.scenePhase) private var phase
+    private let headingFont = Font.custom(StoryDesignTokens.headingFamily, size: 22, relativeTo: .headline).bold()
+    private let detailFont = Font.custom(StoryDesignTokens.bodyFamily, size: 13, relativeTo: .footnote)
 
     var body: some Scene {
         WindowGroup {
-            ScrollView {
-                VStack(spacing: 8) {
-                    if let start = capture.started {
-                        Label("Recording", systemImage: "record.circle.fill").foregroundStyle(.red)
-                        Text(start, style: .timer).monospacedDigit()
-                        Button("Stop", role: .destructive) { capture.stop() }
-                            .buttonStyle(.borderedProminent)
-                    } else if capture.scope == nil {
-                        Text("Set up on iPhone").font(.headline)
-                        Text("Open Collective Care on your paired iPhone and sign in.").font(.footnote)
-                    } else if !capture.permission {
-                        Text("Microphone access").font(.headline)
-                        Button("Enable microphone") { capture.requestPermission() }
-                    } else {
-                        Button { capture.start() } label: { Label("Record", systemImage: "mic.fill") }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    if let notice = capture.notice { Text(notice).font(.footnote) }
-                    if capture.pending > 0 {
-                        Text("Saved on Watch · Waiting to sync").font(.footnote)
-                        Button("Retry sync") { capture.sync() }
-                    }
-                }.padding(.horizontal, 4)
+            GeometryReader { viewport in
+                ScrollView {
+                    controls
+                        .frame(maxWidth: .infinity, minHeight: viewport.size.height)
+                }
             }
+            .background(StoryDesignTokens.canvas.ignoresSafeArea())
             .onOpenURL { url in
                 if url.absoluteString == "collectivecare-watch://record" { capture.openRecorder() }
             }
             .onChange(of: phase) { _, value in
                 if value == .active { capture.refresh() }
             }
+        }
+    }
+
+    private var controls: some View {
+        VStack(spacing: 8) {
+            if let start = capture.started {
+                Label("Recording", systemImage: "record.circle.fill")
+                    .font(headingFont)
+                    .foregroundStyle(StoryDesignTokens.copper)
+                Text(start, style: .timer)
+                    .font(.custom(StoryDesignTokens.bodyFamily, size: 25, relativeTo: .title2))
+                    .monospacedDigit()
+                Button(role: .destructive) { capture.stop() } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .captureButtonStyle(prominent: true)
+            } else if capture.scope == nil {
+                Text("Set up on iPhone").font(headingFont)
+                Text("Open Collective Care on your paired iPhone and sign in.")
+                    .foregroundStyle(StoryDesignTokens.secondaryInk)
+            } else if !capture.permission {
+                Text("Microphone access").font(headingFont)
+                Button { capture.requestPermission() } label: {
+                    Text("Enable microphone")
+                        .frame(maxWidth: .infinity)
+                }
+                .captureButtonStyle(prominent: true)
+            } else {
+                Button { capture.start() } label: {
+                    Label("Record", systemImage: "mic.fill")
+                        .font(.custom(StoryDesignTokens.bodyFamily, size: 18, relativeTo: .headline).weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 64)
+                }
+                .captureButtonStyle(prominent: true)
+            }
+            if capture.scope != nil {
+                Text("Only record with everyone’s consent.")
+                    .foregroundStyle(StoryDesignTokens.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 8)
+            }
+            if capture.started == nil {
+                if let notice = capture.notice { Text(notice) }
+                if capture.pending > 0 {
+                    Text("Saved on Watch").font(headingFont)
+                    Text("Open Collective Care on your iPhone if sync is delayed.")
+                        .foregroundStyle(StoryDesignTokens.secondaryInk)
+                    Button("Retry sync") { capture.sync() }
+                        .captureButtonStyle()
+                }
+            }
+        }
+        .font(detailFont)
+        .foregroundStyle(StoryDesignTokens.ink)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 8)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func captureButtonStyle(prominent: Bool = false) -> some View {
+        let button = font(.custom(StoryDesignTokens.bodyFamily, size: 15, relativeTo: .headline).weight(.semibold))
+            .controlSize(.large)
+        if #available(watchOS 26, *) {
+            if prominent { button.buttonStyle(.glassProminent).tint(StoryDesignTokens.primaryButtonFill) }
+            else { button.buttonStyle(.glass) }
+        } else {
+            if prominent { button.buttonStyle(.borderedProminent).tint(StoryDesignTokens.primaryButtonFill) }
+            else { button.buttonStyle(.bordered) }
         }
     }
 }
@@ -140,10 +197,12 @@ final class WatchRecorder: NSObject, ObservableObject, WCSessionDelegate, AVAudi
     }
 
     func sync() {
+        // The recorder writes its file in the queue directory. Scan only after it closes the file.
+        guard recorder == nil else { return }
         guard connection.activationState == .activated, let scope else { pending = 0; return }
         let folder = root.appendingPathComponent(scope.uuidString)
         let queued = ((try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? [])
-            .filter { $0.pathExtension == "caf" && $0 != recorder?.url }
+            .filter { $0.pathExtension == "caf" }
         pending = queued.count
         let outstanding = Set(connection.outstandingFileTransfers.compactMap { $0.file.metadata?["id"] as? String })
         for url in queued {
@@ -172,7 +231,7 @@ final class WatchRecorder: NSObject, ObservableObject, WCSessionDelegate, AVAudi
         Task { @MainActor in self.refresh() }
     }
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
-        if error != nil { Task { @MainActor in self.notice = "Sync interrupted. Retry when your iPhone is available." } }
+        if error != nil { Task { @MainActor in self.notice = "Sync interrupted." } }
     }
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         guard let id = (userInfo["received"] as? String).flatMap(UUID.init(uuidString:)),

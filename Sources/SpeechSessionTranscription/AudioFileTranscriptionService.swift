@@ -42,16 +42,38 @@ public struct PartialAudioTranscriptionError: LocalizedError, Sendable {
     public var errorDescription: String? { reason }
 }
 
+public struct AudioTranscriptionResume: Sendable {
+    let checkpointURL: URL
+    let fractionProgress: (@Sendable (Int, Int, Double) async -> Void)?
+    let progress: @Sendable (Int, Int) async -> Void
+
+    public init(checkpointURL: URL, fractionProgress: (@Sendable (Int, Int, Double) async -> Void)? = nil,
+                progress: @escaping @Sendable (Int, Int) async -> Void) {
+        self.checkpointURL = checkpointURL
+        self.fractionProgress = fractionProgress
+        self.progress = progress
+    }
+}
+
 public enum AudioFileTranscriptionService {
+    private struct SectionCheckpoint: Codable {
+        let engine: String
+        var text: [Int: String] = [:]
+        var rangeStart: Double?
+        var completedPrefix: [String]?
+    }
+
     /// File-first, on-device-only recognition in short segments. The original file is never modified.
-    public static func transcribeWithAppleSpeech(fileURL: URL, locale: Locale = .current) async throws -> String {
-        try await transcribeSegments(fileURL: fileURL, maximumDuration: 45) { url in
+    public static func transcribeWithAppleSpeech(fileURL: URL, locale: Locale = .current,
+                                                resume: AudioTranscriptionResume? = nil) async throws -> String {
+        try await transcribeSegments(fileURL: fileURL, maximumDuration: 45, resume: resume, engine: "apple:" + locale.identifier) { url in
             try await transcribeAppleSpeechFromFileOnce(fileURL: url, locale: locale, requiresOnDeviceRecognition: true)
         }
     }
 
     private static func transcribeSegments(
-        fileURL: URL, maximumDuration: Double, operation: (URL) async throws -> String
+        fileURL: URL, maximumDuration: Double, resume: AudioTranscriptionResume? = nil, engine: String = "",
+        operation: (URL) async throws -> String
     ) async throws -> String {
         let asset = AVURLAsset(url: fileURL)
         let duration = try await asset.load(.duration).seconds
@@ -60,51 +82,104 @@ public enum AudioFileTranscriptionService {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Transcription-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        var start: Double = 0
-        var segments: [String] = []
+        return try await transcribeRanges(duration: duration, maximumDuration: maximumDuration, resume: resume, engine: engine) { start, end, _, _ in
+            let url = directory.appendingPathComponent(UUID().uuidString + ".m4a")
+            defer { try? FileManager.default.removeItem(at: url) }
+            guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+                throw AudioFileTranscriptionError.openAIError("The saved audio could not be prepared for transcription.")
+            }
+            exporter.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
+                                             duration: CMTime(seconds: end - start, preferredTimescale: 600))
+            if #available(iOS 18.0, macOS 15.0, *) {
+                try await exporter.export(to: url, as: .m4a)
+            } else {
+                exporter.outputURL = url; exporter.outputFileType = .m4a
+                await exporter.export()
+                guard exporter.status == .completed else { throw exporter.error ?? AudioFileTranscriptionError.invalidServerResponse }
+            }
+            return try await operation(url)
+        }
+    }
+
+    private static func transcribeRanges(
+        duration: Double, maximumDuration: Double, resume: AudioTranscriptionResume?, engine: String,
+        legacyMaximumDuration: Double? = nil,
+        recognize: (Double, Double, Int, Int) async throws -> String
+    ) async throws -> String {
+        guard duration.isFinite, duration > 0 else { throw AudioFileTranscriptionError.emptyTranscript }
+        let stride = maximumDuration - 2 // Preserve words spanning an export boundary.
+        let saved = resume.flatMap { try? Data(contentsOf: $0.checkpointURL) }
+            .flatMap { try? JSONDecoder().decode(SectionCheckpoint.self, from: $0) }
+        var checkpoint = saved.flatMap { $0.engine == engine ? $0 : nil } ?? SectionCheckpoint(engine: engine)
+        if let legacyMaximumDuration, checkpoint.rangeStart == nil {
+            // Earlier WhisperKit builds wrote two-minute sections. Keep their completed
+            // prefix and use shorter sections from the first unfinished audio onward.
+            let oldStride = legacyMaximumDuration - 2
+            let oldCount = max(1, Int(ceil((duration - 2) / oldStride)))
+            var prefix: [String] = []
+            for index in 0..<oldCount {
+                guard let text = checkpoint.text[index] else { break }
+                prefix.append(text)
+            }
+            let rangeStart = prefix.count == oldCount ? duration : Double(prefix.count) * oldStride
+            checkpoint = SectionCheckpoint(engine: engine, rangeStart: rangeStart, completedPrefix: prefix)
+        }
+        let offset = checkpoint.rangeStart ?? 0
+        let completedPrefix = checkpoint.completedPrefix ?? []
+        let count = offset >= duration ? 0 : max(1, Int(ceil((duration - offset - 2) / stride)))
+        var segments = completedPrefix.filter { !$0.isEmpty }
         var failures: [String] = []
         do {
-            while start < duration {
+            for index in 0..<count {
                 try Task.checkCancellation()
+                let start = offset + Double(index) * stride
                 let end = min(start + maximumDuration, duration)
-                let url = directory.appendingPathComponent("segment-\(segments.count).m4a")
-                guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
-                    throw AudioFileTranscriptionError.openAIError("The saved audio could not be prepared for transcription.")
+                if let text = checkpoint.text[index] {
+                    if !text.isEmpty { segments.append(text) }
+                    continue
                 }
-                exporter.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 600),
-                                                 duration: CMTime(seconds: end - start, preferredTimescale: 600))
-                if #available(iOS 18.0, macOS 15.0, *) {
-                    try await exporter.export(to: url, as: .m4a)
-                } else {
-                    exporter.outputURL = url; exporter.outputFileType = .m4a
-                    await exporter.export()
-                    guard exporter.status == .completed else { throw exporter.error ?? AudioFileTranscriptionError.invalidServerResponse }
-                }
+                let part = completedPrefix.count + index + 1
+                let total = completedPrefix.count + count
+                await resume?.progress(part, total)
                 // Retry only this section; do not repeat sections already recognized.
                 var lastError: Error?
                 for attempt in 0..<2 {
                     do {
                         try Task.checkCancellation()
-                        let text = try await operation(url)
+                        let text = try await recognize(start, end, part, total)
                         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                             throw AudioFileTranscriptionError.emptyTranscript
                         }
-                        segments.append("--- Audio \(Int(start))–\(Int(end)) seconds ---\n\(text)")
+                        let section = "--- Audio \(Int(start))–\(Int(end)) seconds ---\n\(text)"
+                        segments.append(section)
+                        checkpoint.text[index] = section
                         lastError = nil
                         break
                     } catch {
                         if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                        if resume != nil, case AudioFileTranscriptionError.emptyTranscript = error {
+                            checkpoint.text[index] = ""
+                            lastError = nil
+                            break
+                        }
                         lastError = error
                         if attempt == 0 { try await Task.sleep(nanoseconds: 300_000_000) }
                     }
                 }
                 if let lastError {
+                    if resume != nil { throw lastError }
                     failures.append("\(Int(start))–\(Int(end)) seconds: \(lastError.localizedDescription)")
+                } else if let resume {
+                    #if os(iOS)
+                    let protection: Data.WritingOptions = .completeFileProtectionUntilFirstUserAuthentication
+                    #else
+                    let protection: Data.WritingOptions = []
+                    #endif
+                    try JSONEncoder().encode(checkpoint).write(to: resume.checkpointURL, options: [.atomic, protection])
                 }
-                try? FileManager.default.removeItem(at: url)
-                if end >= duration { break }
-                start = end - 2 // Preserve words spanning an export boundary.
             }
+        } catch is CancellationError where resume != nil {
+            throw CancellationError()
         } catch {
             throw PartialAudioTranscriptionError(transcript: segments.joined(separator: "\n\n"),
                                                  reason: error.localizedDescription)
@@ -114,6 +189,7 @@ public enum AudioFileTranscriptionService {
             throw PartialAudioTranscriptionError(transcript: transcript,
                 reason: "Some audio sections could not be transcribed after retrying: " + failures.joined(separator: "; "))
         }
+        guard !transcript.isEmpty else { throw AudioFileTranscriptionError.emptyTranscript }
         return transcript
     }
 
@@ -175,9 +251,10 @@ public enum AudioFileTranscriptionService {
 
     public static func transcribeWithOpenAIWhisper(
         fileURL: URL,
-        credentials: OpenAIWhisperHTTPCredentials
+        credentials: OpenAIWhisperHTTPCredentials,
+        resume: AudioTranscriptionResume? = nil
     ) async throws -> String {
-        try await transcribeSegments(fileURL: fileURL, maximumDuration: 300) { url in
+        try await transcribeSegments(fileURL: fileURL, maximumDuration: 300, resume: resume, engine: "openai-whisper") { url in
             try await transcribeOpenAIFileOnce(fileURL: url, credentials: credentials)
         }
     }
@@ -239,10 +316,47 @@ public enum AudioFileTranscriptionService {
 
     public static func transcribeWithWhisperKit(
         fileURL: URL,
-        modelName: String
+        modelName: String,
+        resume: AudioTranscriptionResume? = nil,
+        backgroundCompatible: Bool = false
     ) async throws -> String {
-        let whisperKit = try await SharedWhisperKitModel.shared.load(modelName)
-        let results = try await whisperKit.transcribe(audioPath: fileURL.path)
+        if let resume {
+            let file = try AVAudioFile(forReading: fileURL)
+            let duration = Double(file.length) / file.fileFormat.sampleRate
+            var preparedModel: WhisperKit?
+            return try await transcribeRanges(duration: duration, maximumDuration: 30, resume: resume, engine: "whisper:" + modelName,
+                                              legacyMaximumDuration: 120) { start, end, part, total in
+                let whisperKit: WhisperKit
+                if let preparedModel { whisperKit = preparedModel }
+                else {
+                    whisperKit = try await SharedWhisperKitModel.shared.load(modelName, backgroundCompatible: backgroundCompatible)
+                    preparedModel = whisperKit
+                }
+                try Task.checkCancellation()
+                let samples = try AudioProcessor.loadAudioAsFloatArray(fromPath: fileURL.path, startTime: start, endTime: end)
+                return try await SharedWhisperKitModel.shared.useDecoder {
+                    #if os(iOS)
+                    let observer = resume.fractionProgress.map { report in
+                        whisperKit.progress.observe(\.fractionCompleted, options: [.new]) { _, change in
+                            guard let fraction = change.newValue, fraction > 0 else { return }
+                            Task { await report(part, total, fraction) }
+                        }
+                    }
+                    defer { observer?.invalidate() }
+                    #endif
+                    let results: [TranscriptionResult] = try await whisperKit.transcribe(audioArray: samples)
+                    return try whisperText(results)
+                }
+            }
+        }
+        let whisperKit = try await SharedWhisperKitModel.shared.load(modelName, backgroundCompatible: backgroundCompatible)
+        return try await SharedWhisperKitModel.shared.useDecoder {
+            let results: [TranscriptionResult] = try await whisperKit.transcribe(audioPath: fileURL.path)
+            return try whisperText(results)
+        }
+    }
+
+    private static func whisperText(_ results: [TranscriptionResult]) throws -> String {
         let text = results
             .map { $0.textWithPauses }
             .joined(separator: " ")

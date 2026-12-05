@@ -49,19 +49,37 @@ final class CaptureEditor: ObservableObject {
         Task {
             defer { extracting.remove(asset.id) }
             do {
-                // Wait for coalesced writes so the source exists before its checkpoint.
-                var sequence: Int
-                repeat {
-                    sequence = saveSequence
-                    try await write?.value
-                } while sequence != saveSequence
+                try await waitForWrites()
                 let text = try await CaptureProcessing.shared.read(asset, recordID: record.id, store: store, auth: auth)
                 guard !closed, record.sourceAssets?.contains(where: { $0.id == asset.id }) == true else { return }
                 record.capture?.textByAsset[asset.id] = text
                 if text == nil { record.capture?.failedAssets.insert(asset.id) }
                 else { record.capture?.failedAssets.remove(asset.id) }
+            } catch is CancellationError {
+                // Background time expired. The saved recording can resume on the next foreground visit.
             } catch { self.error = error.localizedDescription }
         }
+    }
+
+    private func waitForWrites() async throws {
+        // Wait for coalesced writes so the source exists before its checkpoint.
+        var sequence: Int
+        repeat {
+            sequence = saveSequence
+            try await write?.value
+        } while sequence != saveSequence
+    }
+
+    func transcribeWithBackgroundTime(_ asset: SessionSourceAsset) {
+        let granted = CaptureProcessing.shared.requestAudioContinuation(asset, recordID: record.id, store: store, auth: auth,
+            prepare: { [self] in try await waitForWrites() }) { [weak self] in
+                guard let self, !closed, let latest = try? await store.loadAll().first(where: { $0.id == self.record.id }),
+                      record.sourceAssets?.contains(where: { $0.id == asset.id }) == true else { return }
+                record.capture?.textByAsset[asset.id] = latest.capture?.textByAsset[asset.id]
+                if latest.capture?.failedAssets.contains(asset.id) == true { record.capture?.failedAssets.insert(asset.id) }
+                else { record.capture?.failedAssets.remove(asset.id) }
+            }
+        if !granted { extract(asset) }
     }
 
     private let microphone = AudioRecordingService()
@@ -159,7 +177,7 @@ final class CaptureEditor: ObservableObject {
         }
     }
 
-    func pause() {
+    func pause(allowBackgroundTranscription: Bool = false) {
         cancelPendingStart()
         guard let since = recordingSince else { return }
         microphone.stopRecording()
@@ -169,11 +187,14 @@ final class CaptureEditor: ObservableObject {
         let finished = record.sourceAssets?.first { $0.id == recordingAssetID }
         recordingAssetID = nil
         changed()
-        if let finished { extract(finished) }
+        if let finished {
+            if allowBackgroundTranscription { transcribeWithBackgroundTime(finished) }
+            else { extract(finished) }
+        }
     }
 
-    func flush(commit: Bool, discard: Bool = false) async throws {
-        pause()
+    func flush(commit: Bool, discard: Bool = false, allowBackgroundTranscription: Bool = false) async throws {
+        pause(allowBackgroundTranscription: allowBackgroundTranscription && !discard)
         if !discard && hasContent {
             if commit {
                 record.transcript = record.capture?.notes ?? ""
@@ -202,6 +223,7 @@ final class CaptureEditor: ObservableObject {
 struct StoryCaptureView: View {
     @StateObject private var editor: CaptureEditor
     @ObservedObject var home: HomeViewModel
+    @ObservedObject private var processing = CaptureProcessing.shared
     let finish: (UUID?) -> Void
     @EnvironmentObject private var health: HealthSummaryModel
     @Environment(\.storyRouter) private var router
@@ -260,7 +282,9 @@ struct StoryCaptureView: View {
                         .focused($writingNotes)
                         .font(StoryDesignTokens.body).lineLimit(6...)
                         .accessibilityIdentifier("Capture notes")
+                    let savedCapture = home.sessions.first(where: { $0.id == editor.record.id })?.capture
                     ForEach(editor.record.sourceAssets ?? []) { asset in
+                        let sourceText = savedCapture?.textByAsset[asset.id] ?? editor.record.capture?.textByAsset[asset.id]
                         HStack {
                             Button {
                                 preview = editor.sources.url(for: asset, sessionID: editor.record.id)
@@ -274,14 +298,36 @@ struct StoryCaptureView: View {
                             .disabled(asset.id == editor.recordingAssetID)
                             .accessibilityLabel("Remove " + asset.displayName)
                         }.frame(minHeight: 44)
-                        if editor.extracting.contains(asset.id) {
+                        .onChange(of: processing.audioProgress[asset.id] != nil) { _, active in
+                            if active { editor.extract(asset) }
+                        }
+                        if let sourceText, !sourceText.isEmpty {
+                            DisclosureGroup("Source text", isExpanded: Binding(
+                                get: { expandedAssets.contains(asset.id) }, set: { expanded in
+                                    if expanded { expandedAssets.insert(asset.id) } else { expandedAssets.remove(asset.id) }
+                                }
+                            )) {
+                                Text(verbatim: sourceText)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+                        } else if let progress = processing.audioProgress[asset.id] {
+                            StoryThinkingStatus(progress)
+                        } else if editor.extracting.contains(asset.id) {
                             StoryThinkingStatus(asset.kind == .audio ? "Transcribing…" : asset.kind == .image ? "Reading photo…" : "Reading file…")
-                        } else if let text = editor.record.capture?.textByAsset[asset.id] {
-                            DisclosureGroup("View text", isExpanded: Binding(get: { expandedAssets.contains(asset.id) }, set: { expanded in
-                                if expanded { expandedAssets.insert(asset.id) } else { expandedAssets.remove(asset.id) }
-                            })) { Text(text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                         } else if editor.record.capture?.failedAssets.contains(asset.id) == true {
-                            Button("Couldn’t read this attachment · Retry") { editor.extract(asset) }
+                            if let message = processing.audioErrors[asset.id] {
+                                Text(message).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
+                            }
+                            Button(asset.kind == .audio ? "Couldn’t transcribe this recording · Retry" : "Couldn’t read this attachment · Retry") {
+                                if asset.kind == .audio { editor.transcribeWithBackgroundTime(asset) }
+                                else { editor.extract(asset) }
+                            }
+                        }
+                        if let status = processing.backgroundStatus(assetID: asset.id) {
+                            Text(status).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
+                        } else if processing.pausedAudio.contains(asset.id) {
+                            Text(CaptureProcessing.pausedAudioMessage).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
                         }
                     }
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
@@ -313,9 +359,7 @@ struct StoryCaptureView: View {
         .interactiveDismissDisabled(ending || importing)
         .disabled(ending)
         .task {
-            for asset in editor.record.sourceAssets ?? [] where editor.record.capture?.textByAsset[asset.id] == nil && editor.record.capture?.failedAssets.contains(asset.id) != true {
-                editor.extract(asset)
-            }
+            resumePendingAttachments()
             router?.onCaptureDismiss = { [editor, home] in
                 guard !editor.closed else { return }
                 editor.pause()
@@ -327,6 +371,7 @@ struct StoryCaptureView: View {
         }
         .onChange(of: phase) { _, next in
             if next == .background && editor.starting { editor.cancelPendingStart() }
+            if next == .active { resumePendingAttachments() }
         }
         .quickLookPreview($preview)
         .photosPicker(isPresented: $library, selection: $photos, maxSelectionCount: 24, matching: .images)
@@ -443,7 +488,7 @@ struct StoryCaptureView: View {
         let prominent = !active && !editor.starting
         return Button {
             if editor.starting { editor.cancelPendingStart() }
-            else if active { editor.pause() }
+            else if active { editor.pause(allowBackgroundTranscription: true) }
             else { Task { await editor.start() } }
         } label: {
             Label(editor.starting ? "Cancel" : active ? "Pause" : paused ? "Resume" : "Record",
@@ -490,12 +535,19 @@ struct StoryCaptureView: View {
         }
     }
 
+    private func resumePendingAttachments() {
+        for asset in editor.record.sourceAssets ?? [] where editor.record.capture?.textByAsset[asset.id] == nil {
+            guard editor.record.capture?.failedAssets.contains(asset.id) != true || processing.audioProgress[asset.id] != nil else { continue }
+            editor.extract(asset)
+        }
+    }
+
     private func close(commit: Bool, discard: Bool = false) {
         guard !ending, !importing else { return }
         ending = true
         Task {
             do {
-                try await editor.flush(commit: commit, discard: discard)
+                try await editor.flush(commit: commit, discard: discard, allowBackgroundTranscription: true)
                 await home.loadSessions()
                 finish(commit ? editor.record.id : nil)
             } catch { ending = false; editor.error = error.localizedDescription }
@@ -519,7 +571,8 @@ struct StoryCaptureView: View {
     private func append(_ asset: SessionSourceAsset) {
         editor.record.sourceAssets = (editor.record.sourceAssets ?? []) + [asset]
         editor.changed()
-        editor.extract(asset)
+        if asset.kind == .audio { editor.transcribeWithBackgroundTime(asset) }
+        else { editor.extract(asset) }
     }
 }
 
@@ -542,14 +595,17 @@ final class CaptureProcessing: ObservableObject {
             do {
                 guard let latest = try await store.loadAll().first(where: { $0.id == record.id }),
                       latest.capture?.isDraft != true else { return }
+                var watchTranscriptionFailed = false
                 if let current = latest.capture {
                     for asset in latest.sourceAssets ?? [] where current.textByAsset[asset.id] == nil {
-                        _ = try await read(asset, recordID: latest.id, store: store, auth: auth)
+                        let text = try await read(asset, recordID: latest.id, store: store, auth: auth)
+                        if text == nil && asset.isWatchRecording(recordID: latest.id) { watchTranscriptionFailed = true }
                     }
                     try await store.checkpointCapture(id: latest.id, asset: nil, text: nil, publish: true)
                 }
                 await home.loadSessions()
                 await health.refresh()
+                if watchTranscriptionFailed { return }
                 let defaults = UserDefaults.standard
                 let local = defaults.string(forKey: "speechSession.summaryBackend") == "onDevice"
                 if local || defaults.bool(forKey: "collectivecare.cloudSummaryConsent") {
@@ -563,19 +619,160 @@ final class CaptureProcessing: ObservableObject {
                     try await health.finishCapturedRecordDetails(transport: transport, onDevice: local)
                     await home.loadSessions()
                 }
+            } catch is CancellationError {
+                // The unfinished recording can resume when the app comes back to the foreground.
             } catch { errors[record.id] = error.localizedDescription }
         }
     }
 
     private var reads: [UUID: Task<String?, Error>] = [:]
+    private var audioSections: [UUID: (part: Int, total: Int)] = [:]
+    private var scheduledAudio: Set<UUID> = []
+    static let pausedAudioMessage = "Transcription paused. Your recording and completed sections are saved."
+    @Published private(set) var pausedAudio: Set<UUID> = []
+    @Published private(set) var continuedAudio: Set<UUID> = []
+    @Published private var preparingContinuedAudio: Set<UUID> = []
 
-    func read(_ asset: SessionSourceAsset, recordID: UUID, store: SessionStore, auth: KindeAuthManager) async throws -> String? {
-        if let existing = reads[asset.id] { return try await existing.value }
+    func backgroundStatus(assetID: UUID) -> String? {
+        if preparingContinuedAudio.contains(assetID) { return "Keep Collective Care open while the transcription model prepares." }
+        if continuedAudio.contains(assetID) { return "You can lock your iPhone while transcription continues." }
+        return nil
+    }
+
+    static var transcriptionBackend: TranscriptionBackend {
+        TranscriptionBackend(rawValue: UserDefaults.standard.string(forKey: "speechSession.transcriptionBackend") ?? "") ?? .onDeviceWhisperKit
+    }
+
+    static var whisperModel: String {
+        UserDefaults.standard.string(forKey: "speechSession.whisperKitModel") ?? DeviceCapabilityProfile.tinyWhisperKitModel
+    }
+
+    func canContinueAudio(_ asset: SessionSourceAsset) -> Bool {
+        if #available(iOS 26.0, *) { return asset.kind == .audio && Self.transcriptionBackend == .onDeviceWhisperKit }
+        return false
+    }
+
+    @discardableResult
+    func requestAudioContinuation(_ asset: SessionSourceAsset, recordID: UUID, store: SessionStore, auth: KindeAuthManager,
+                                  prepare: @escaping @MainActor () async throws -> Void = {},
+                                  refresh: @escaping @MainActor () async -> Void) -> Bool {
+        guard #available(iOS 26.0, *), canContinueAudio(asset) else { return false }
+        guard !continuedAudio.contains(asset.id) else { return true }
+        let model = Self.whisperModel
+        let owner = auth.accountID
+        continuedAudio.insert(asset.id)
+        preparingContinuedAudio.insert(asset.id)
+        pausedAudio.remove(asset.id)
+        Task {
+            do {
+                try await prepare()
+                try await WhisperKitModelSetup.downloadModel(model, backgroundCompatible: true)
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--trace-watch-transcription") { print("[BackgroundAudio] model prepared") }
+                #endif
+                guard Self.transcriptionBackend == .onDeviceWhisperKit, Self.whisperModel == model, auth.accountID == owner else {
+                    continuedAudio.remove(asset.id)
+                    preparingContinuedAudio.remove(asset.id)
+                    return
+                }
+                let scheduler = ContinuedAudioTranscription.shared
+                let submitted = scheduler.submit(assetID: asset.id) { [self] in
+                    preparingContinuedAudio.remove(asset.id)
+                    if let section = audioSections[asset.id] {
+                        scheduler.report(assetID: asset.id, part: section.part, total: section.total)
+                    }
+                    return try await performAudioRead(asset, recordID: recordID, store: store, auth: auth, refresh: refresh)
+                } expiration: { [self] in
+                    pauseAudio(asset, recordID: recordID)
+                    reads[asset.id]?.cancel()
+                } finish: { [self] in
+                    continuedAudio.remove(asset.id)
+                    preparingContinuedAudio.remove(asset.id)
+                }
+                if submitted { return }
+                continuedAudio.remove(asset.id)
+                preparingContinuedAudio.remove(asset.id)
+                if UIApplication.shared.applicationState == .active {
+                    _ = try await performAudioRead(asset, recordID: recordID, store: store, auth: auth, refresh: refresh)
+                } else { pauseAudio(asset, recordID: recordID) }
+            } catch {
+                continuedAudio.remove(asset.id)
+                preparingContinuedAudio.remove(asset.id)
+                if !(error is CancellationError) { audioErrors[asset.id] = error.localizedDescription }
+            }
+        }
+        return true
+    }
+
+    private func pauseAudio(_ asset: SessionSourceAsset, recordID: UUID) {
+        guard pausedAudio.insert(asset.id).inserted else { return }
+        if asset.isWatchRecording(recordID: recordID) { WatchInbox.shared.scheduleBackgroundProcessing() }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--trace-watch-transcription") { print("[BackgroundAudio] paused with checkpoint") }
+        #endif
+    }
+
+    private func performAudioRead(_ asset: SessionSourceAsset, recordID: UUID, store: SessionStore, auth: KindeAuthManager,
+                                  refresh: @MainActor () async -> Void) async throws -> Bool {
+        do {
+            let hasText = try await read(asset, recordID: recordID, store: store, auth: auth) != nil
+            await refresh()
+            return hasText
+        } catch {
+            await refresh()
+            throw error
+        }
+    }
+    private var watchIdleTimerBeforeExtraction: Bool?
+    @Published private(set) var audioProgress: [UUID: String] = [:]
+    @Published private(set) var audioErrors: [UUID: String] = [:]
+
+    static func watchCheckpointURL(for asset: SessionSourceAsset, recordID: UUID, store: SessionStore) -> URL {
+        SessionSourceStore(storageDirectory: store.storageDirectory).url(for: asset, sessionID: recordID)
+            .deletingLastPathComponent().appendingPathComponent(".watch-transcription.json")
+    }
+
+    func read(_ asset: SessionSourceAsset, recordID: UUID, store: SessionStore, auth: KindeAuthManager,
+              scheduled: Bool = false) async throws -> String? {
+        try Task.checkCancellation()
+        let backend = Self.transcriptionBackend
+        if scheduled && backend != .onDeviceWhisperKit { return nil }
+        if scheduled { scheduledAudio.insert(asset.id) }
+        defer { if scheduled { scheduledAudio.remove(asset.id) } }
+        if let existing = reads[asset.id] {
+            return try await waitForRead(existing, assetID: asset.id, scheduled: scheduled)
+        }
+        let watch = asset.isWatchRecording(recordID: recordID)
+        let url = SessionSourceStore(storageDirectory: store.storageDirectory).url(for: asset, sessionID: recordID)
+        let checkpoint: URL?
+        if watch { checkpoint = Self.watchCheckpointURL(for: asset, recordID: recordID, store: store) }
+        else if asset.kind == .audio && backend == .onDeviceWhisperKit {
+            checkpoint = url.deletingLastPathComponent().appendingPathComponent(".audio-transcription-\(asset.id.uuidString).json")
+        } else { checkpoint = nil }
+        if checkpoint != nil {
+            pausedAudio.remove(asset.id)
+            audioErrors[asset.id] = nil
+            audioProgress[asset.id] = "Preparing recording…"
+        }
         let task = Task<String?, Error> {
+            defer {
+                reads[asset.id] = nil
+                if checkpoint != nil {
+                    audioProgress[asset.id] = nil
+                    audioSections[asset.id] = nil
+                    if audioProgress.isEmpty, let previous = watchIdleTimerBeforeExtraction {
+                        UIApplication.shared.isIdleTimerDisabled = previous
+                        watchIdleTimerBeforeExtraction = nil
+                    }
+                }
+            }
             guard let saved = try await store.loadAll().first(where: { $0.id == recordID }),
                   saved.sourceAssets?.contains(where: { $0.id == asset.id }) == true else { return nil }
             if let text = saved.capture?.textByAsset[asset.id] { return text }
-            let url = SessionSourceStore(storageDirectory: store.storageDirectory).url(for: asset, sessionID: recordID)
+            if watch, !canContinueAudio(asset), (saved.capture?.duration ?? 0) >= 120, watchIdleTimerBeforeExtraction == nil {
+                watchIdleTimerBeforeExtraction = UIApplication.shared.isIdleTimerDisabled
+                UIApplication.shared.isIdleTimerDisabled = true
+            }
             let result: String?
             do {
                 switch asset.kind {
@@ -585,30 +782,103 @@ final class CaptureProcessing: ObservableObject {
                     guard let image = UIImage(contentsOfFile: url.path) else { throw CocoaError(.fileReadCorruptFile) }
                     result = try await DocumentScanService().transcribe(images: [image])
                 case .audio:
-                    result = try await transcribe(url, auth: auth)
+                    if let checkpoint {
+                        try await store.beginCaptureExtraction(id: recordID, asset: asset.id)
+                        if !FileManager.default.fileExists(atPath: checkpoint.path) {
+                            try Data().write(to: checkpoint, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                        }
+                        let resume = AudioTranscriptionResume(checkpointURL: checkpoint, fractionProgress: { [self] part, total, fraction in
+                            await reportAudioFraction(assetID: asset.id, part: part, total: total, fraction: fraction)
+                        }) { [self] part, total in
+                            await showAudioProgress(assetID: asset.id, part: part, total: total, watch: watch)
+                        }
+                        let transcript = try await transcribe(url, auth: auth, backend: backend, resume: resume)
+                        try Task.checkCancellation()
+                        result = transcript
+                    } else {
+                        result = try await transcribe(url, auth: auth, backend: backend)
+                    }
                 }
-            } catch { result = nil }
+            } catch where checkpoint != nil && Task.isCancelled { throw CancellationError() }
+            catch {
+                if checkpoint != nil {
+                    audioErrors[asset.id] = error.localizedDescription
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--trace-watch-transcription") {
+                        let failure = error as NSError
+                        print("[BackgroundAudio] extraction error \(failure.domain) \(failure.code)")
+                    }
+                    #endif
+                }
+                result = nil
+            }
+            try Task.checkCancellation()
             let text = result?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? result : nil
-            try await store.checkpointCapture(id: recordID, asset: asset.id, text: text, publish: false)
+            try await store.checkpointCapture(id: recordID, asset: asset.id, text: text, publish: false,
+                                              finishIfExtracted: watch)
+            if let checkpoint, text != nil { try? FileManager.default.removeItem(at: checkpoint) }
             return text
         }
         reads[asset.id] = task
-        defer { reads[asset.id] = nil }
-        return try await task.value
+        let lease = !scheduled && !continuedAudio.contains(asset.id) && checkpoint != nil
+            ? SummaryBackgroundTaskLease(name: "Transcribe recording") { [weak self] in
+                if let self, (self.continuedAudio.contains(asset.id) && !self.preparingContinuedAudio.contains(asset.id)) ||
+                    self.scheduledAudio.contains(asset.id) { return }
+                self?.pauseAudio(asset, recordID: recordID)
+                task.cancel()
+            } : nil
+        defer { lease?.end() }
+        do { return try await waitForRead(task, assetID: asset.id, scheduled: scheduled) }
+        catch is CancellationError {
+            if checkpoint != nil, reads[asset.id] == nil { pauseAudio(asset, recordID: recordID) }
+            throw CancellationError()
+        }
     }
 
-    private func transcribe(_ url: URL, auth: KindeAuthManager) async throws -> String {
+    private func waitForRead(_ task: Task<String?, Error>, assetID: UUID, scheduled: Bool) async throws -> String? {
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            guard scheduled else { return }
+            Task { @MainActor [weak self] in
+                if self?.continuedAudio.contains(assetID) != true { task.cancel() }
+            }
+        }
+    }
+
+    private func showAudioProgress(assetID: UUID, part: Int, total: Int, watch: Bool) {
+        audioProgress[assetID] = "Transcribing section \(part) of \(total)…"
+        audioSections[assetID] = (part, total)
+        if #available(iOS 26.0, *) { ContinuedAudioTranscription.shared.report(assetID: assetID, part: part, total: total) }
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--trace-watch-transcription") {
+            let source = watch ? "WatchAudio" : "PhoneAudio"
+            print("[\(source)] section \(part) of \(total)")
+        }
+        #endif
+    }
+
+    private func reportAudioFraction(assetID: UUID, part: Int, total: Int, fraction: Double) {
+        if #available(iOS 26.0, *), audioSections[assetID]?.part == part {
+            ContinuedAudioTranscription.shared.report(assetID: assetID, part: part, total: total, fraction: fraction)
+        }
+    }
+
+    private func transcribe(_ url: URL, auth: KindeAuthManager, backend: TranscriptionBackend,
+                            resume: AudioTranscriptionResume? = nil) async throws -> String {
         let defaults = UserDefaults.standard
-        switch TranscriptionBackend(rawValue: defaults.string(forKey: "speechSession.transcriptionBackend") ?? "") ?? .onDeviceWhisperKit {
+        switch backend {
         case .onDeviceApple:
-            return try await AudioFileTranscriptionService.transcribeWithAppleSpeech(fileURL: url)
+            return try await AudioFileTranscriptionService.transcribeWithAppleSpeech(fileURL: url, resume: resume)
         case .onDeviceWhisperKit:
-            return try await AudioFileTranscriptionService.transcribeWithWhisperKit(fileURL: url, modelName: defaults.string(forKey: "speechSession.whisperKitModel") ?? DeviceCapabilityProfile.tinyWhisperKitModel)
+            return try await AudioFileTranscriptionService.transcribeWithWhisperKit(
+                fileURL: url, modelName: Self.whisperModel, resume: resume, backgroundCompatible: resume != nil)
+
         case .openAIWhisper:
             guard let credentials = await auth.openAIWhisperCredentials(byokKey: defaults.string(forKey: "speechSession.openaiAPIKey") ?? "") else {
                 throw SummaryProcessingError.unavailable("Sign in to transcribe this recording.")
             }
-            return try await AudioFileTranscriptionService.transcribeWithOpenAIWhisper(fileURL: url, credentials: credentials)
+            return try await AudioFileTranscriptionService.transcribeWithOpenAIWhisper(fileURL: url, credentials: credentials, resume: resume)
         }
     }
 }

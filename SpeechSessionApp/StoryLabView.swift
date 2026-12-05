@@ -332,24 +332,11 @@ struct StoryLabView: View {
     @State private var progressEventID=UUID()
     @StateObject private var folderRouter = StoryFolderRouter()
     init(appModel:AppModel){self.appModel=appModel;_sharing=StateObject(wrappedValue:StorySummaryGeneration(store:appModel.store));_model=StateObject(wrappedValue:StoryLabModel(store:appModel.store))}
-    @ObservedObject private var watchInbox = WatchInbox.shared
     @State private var homeHasAppeared = false
     private var day:String {Calendar.current.startOfDay(for:Date()).formatted(.iso8601)}
     var body:some View {
         NavigationStack(path: $folderRouter.path) {
-            HomeView(home:appModel.home,recording:appModel.recording,store:appModel.store,storyRecords:true,storyNarrative:model.didLoadStory ? model.narrative : nil,retryStoryLoad:model.initialStoryLoadFailed ? {Task {await model.reload()}} : nil,storyBusy:model.busy || model.refreshingNarrative,summaryStatus:sharing.homeStatus,summaryDrawer:{AnyView(StoryTemplateShareView(home:appModel.home,records:model.records,store:appModel.store,job:sharing))},askStory:{openChat()},refreshStory:{Task{await model.refreshNarrative(auth:auth)}},pendingSharedImportURL:$appModel.pendingSharedImportURL,advanceSharedImportQueue:appModel.enqueuePendingSharedImportIfAvailable)
-                .safeAreaInset(edge: .bottom) {
-                    if let review = watchInbox.review {
-                        Button("Review Watch recording") {
-                            Task {
-                                let saved = try? await appModel.store.loadAll().first { $0.id == review.id }
-                                guard watchInbox.review?.id == review.id else { return }
-                                watchInbox.review = nil
-                                if saved?.capture?.isDraft == true { folderRouter.capture = saved }
-                            }
-                        }.buttonStyle(.borderedProminent)
-                    }
-                }
+            HomeView(home:appModel.home,recording:appModel.recording,store:appModel.store,storyRecords:true,storyNarrative:model.didLoadStory ? model.narrative : nil,retryStoryLoad:model.initialStoryLoadFailed ? {Task {await model.reload()}} : nil,storyBusy:model.busy || model.refreshingNarrative,summaryStatus:sharing.homeStatus,summaryDrawer:{AnyView(StoryTemplateShareView(home:appModel.home,records:model.records,store:appModel.store,job:sharing))},askStory:{openChat()},refreshStory:{Task{await model.refreshNarrative(auth:auth)}},reloadStory:{await model.reload()},pendingSharedImportURL:$appModel.pendingSharedImportURL,advanceSharedImportQueue:appModel.enqueuePendingSharedImportIfAvailable)
                 .navigationDestination(for: StoryRoute.self) { route in
                     StoryFolderDestination(route: route, store: appModel.store, home: appModel.home, summaries: { AnyView(summariesList) }, carePlan: { AnyView(currentPlan) })
                         .environment(\.storyRouter, folderRouter)
@@ -1107,7 +1094,16 @@ struct StoryRecordsList:View {
     var showFirstRecordGuide = false
     var retryStoryLoad:(() -> Void)?
     var summaryStatus:String? = nil
-    var shareStory:()->Void = {}
+    var shareStory: () -> Void = {}
+    var reloadStory: () async -> Void = {}
+    @EnvironmentObject private var health: HealthSummaryModel
+    @State private var pendingDeletion: Session?
+    @State private var deletingRecordIDs: Set<UUID> = []
+    @State private var deletionTask: Task<Void, Never>?
+    @State private var refreshTask: Task<Void, Never>?
+    @State private var refreshPending = false
+    @State private var deletionError: String?
+
     private var carePlanLabel: some View {
         HStack(spacing: 12) {
             StoryRecordIcon(symbol: "list.bullet.clipboard")
@@ -1151,7 +1147,9 @@ struct StoryRecordsList:View {
                 else {StoryLoadingPlaceholder(label:"Loading records", rows:4).listRowSeparator(.hidden)}
             }
             if showFirstRecordGuide { Section("Records") { StoryEmptyRecord() } }
-            StoryTimelineSections(records: home.sessions)
+            StoryTimelineSections(records: home.sessions.filter { !deletingRecordIDs.contains($0.id) }) { record in
+                pendingDeletion = record
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -1160,7 +1158,56 @@ struct StoryRecordsList:View {
         .onChange(of: narrative != nil && home.revision > 0, initial: true) { _, ready in
             if ready { FounderLoadAudit.mark("home-content-ready") }
         }
+        .confirmationDialog("Delete this record and its original files?", isPresented: Binding(
+            get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
+        ), titleVisibility: .visible, presenting: pendingDeletion) { record in
+            Button("Delete record", role: .destructive) { delete(record) }
+            Button("Cancel", role: .cancel) {}
+        } message: { record in
+            Text("“\(record.displayTitle)” will be removed along with its original files and summary details.")
+        }
+        .alert("Couldn’t delete record", isPresented: Binding(
+            get: { deletionError != nil }, set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK") {}
+        } message: {
+            Text(deletionError ?? "")
+        }
+    }
 
+    private func delete(_ record: Session) {
+        pendingDeletion = nil
+        guard deletingRecordIDs.insert(record.id).inserted else { return }
+        let previous = deletionTask
+        deletionTask = Task {
+            // Keep store writes and Home list reloads in confirmation order.
+            await previous?.value
+            home.errorMessage = nil
+            await home.delete(session: record)
+            if let error = home.errorMessage {
+                deletionError = error
+                await home.loadSessions()
+            }
+            deletingRecordIDs.remove(record.id)
+            if deletingRecordIDs.isEmpty {
+                deletionTask = nil
+                refreshAfterDeletion()
+            }
+        }
+    }
+
+    private func refreshAfterDeletion() {
+        refreshPending = true
+        guard refreshTask == nil else { return }
+        refreshTask = Task(priority: .utility) {
+            defer { refreshTask = nil }
+            // A deletion can finish during a refresh. Reconcile the latest records once more.
+            while refreshPending && deletingRecordIDs.isEmpty {
+                refreshPending = false
+                await health.refresh()
+                await reloadStory()
+            }
+        }
     }
 }
 struct StoryRecordEditor:View {
@@ -2122,6 +2169,7 @@ private struct StorySummaryPDFCanvas:UIViewRepresentable {
 
 struct StoryTimelineSections: View {
     let records: [Session]
+    var requestDeletion: ((Session) -> Void)? = nil
     @Environment(\.storyRouter) private var captureRouter
     private func recordSymbol(_ record:Session)->String {
         if let kind=record.sourceAssets?.first?.kind {
@@ -2160,7 +2208,16 @@ struct StoryTimelineSections: View {
                                     if record.processingError != nil {Label("Needs another try",systemImage:"exclamationmark.circle").font(StoryDesignTokens.font(.caption)).foregroundStyle(StoryDesignTokens.secondaryInk)}
                                 }
                             }.padding(.vertical,8)
-                        }.buttonStyle(.plain).listRowSeparator(.hidden).listRowBackground(StoryDesignTokens.canvas)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(StoryDesignTokens.canvas)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            if let requestDeletion {
+                                Button("Delete", systemImage: "trash") { requestDeletion(record) }
+                                    .tint(.red)
+                            }
+                        }
                     }
                 } header: {StorySectionHeading(title: month.formatted(.dateTime.month(.wide).year()))}
             }

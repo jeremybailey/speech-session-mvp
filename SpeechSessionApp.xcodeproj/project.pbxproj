@@ -67,9 +67,12 @@
 		BF52 /* HealthFactDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR52 /* HealthFactDetailView.swift */; };
 		BF53 /* CareTeamView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR53 /* CareTeamView.swift */; };
 		BF54 /* HealthShareView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR54 /* HealthShareView.swift */; };
+		CATB = {isa = PBXBuildFile; fileRef = CATR; };
 		WIB = {isa = PBXBuildFile; fileRef = WIR; };
 		WAB = {isa = PBXBuildFile; fileRef = WAR; };
 		WAAB = {isa = PBXBuildFile; fileRef = WAA; };
+		WAFONTS /* BrandFonts in Resources */ = {isa = PBXBuildFile; fileRef = CCFONTREF /* BrandFonts */; };
+		WATOKENS /* StoryDesignTokens.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCTR00 /* StoryDesignTokens.swift */; };
 		WAEmbed = {isa = PBXBuildFile; fileRef = WAP; };
 		WWB = {isa = PBXBuildFile; fileRef = WWR; };
 		WWEmbed = {isa = PBXBuildFile; fileRef = WWP; };
@@ -173,6 +176,7 @@
 		PR01 /* SpeechSessionApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SpeechSessionApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		PR02 /* VoiceMemoShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = VoiceMemoShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		PR03 /* RecordingLiveActivityExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = RecordingLiveActivityExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		CATR = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContinuedAudioTranscription.swift; sourceTree = "<group>"; };
 		WIR = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchInbox.swift; sourceTree = "<group>"; };
 		WAR = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchCaptureApp.swift; sourceTree = "<group>"; };
 		WAI = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -237,6 +241,7 @@
 				CCTR00 /* StoryDesignTokens.swift */,
 				CCTR01 /* StoryComponents.swift */,
 				CCFR02 /* StoryFolderView.swift */,
+				CATR,
 				WIR,
 				FR30 /* AppShellView.swift */,
 				FR32 /* CameraCaptureView.swift */,
@@ -486,7 +491,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		WAE = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (WAAB,); runOnlyForDeploymentPostprocessing = 0; };
+		WAE = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (WAAB, WAFONTS,); runOnlyForDeploymentPostprocessing = 0; };
 		WWE = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
@@ -508,6 +513,7 @@
 				CCTB00 /* StoryDesignTokens.swift in Sources */,
 				CCTB01 /* StoryComponents.swift in Sources */,
 				CCFB02 /* StoryFolderView.swift in Sources */,
+				CATB,
 				WIB,
 				BF27 /* AppShellView.swift in Sources */,
 				BF29 /* CameraCaptureView.swift in Sources */,
@@ -566,7 +572,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		WAS = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (WAB,); runOnlyForDeploymentPostprocessing = 0; };
+		WAS = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (WAB, WATOKENS,); runOnlyForDeploymentPostprocessing = 0; };
 		WWS = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (WWB,); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 

@@ -43,6 +43,7 @@ final class KindeAuthManager: ObservableObject {
             Task { await loadProfile(signedIn: signedIn, owner: owner, refreshID: refreshID) }
         }
         if wasSignedIn && !isSignedIn {
+            WatchInbox.shared.revokeBackgroundScope()
             sessionNotice = "You’re signed out. Sign in again to use cloud transcription and summaries. Your records are saved."
         }
     }
@@ -100,6 +101,7 @@ final class KindeAuthManager: ObservableObject {
     }
 
     func logout() async {
+        WatchInbox.shared.revokeBackgroundScope()
         _ = await KindeSDKAPI.auth.logout()
         syncState()
         sessionNotice = nil

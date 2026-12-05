@@ -1,7 +1,9 @@
 import SwiftUI
+#if !os(watchOS)
 import UIKit
+#endif
 
-/// Edit these values to theme the Story Lab interface. All dimensions are in points.
+/// Theme values for the Collective Care interface. All dimensions are in points.
 /// Font names are PostScript names. Both families are registered in the app bundle.
 enum StoryDesignTokens {
     static let headingFamily = "EBGaramond-Regular"
@@ -24,6 +26,7 @@ enum StoryDesignTokens {
     static let bubbleContent = adaptive(0x36423C, 0x36423C, highLight: 0x202922, highDark: 0x202922)
     static let bubbleQuote = Font.custom("EBGaramond-Italic", size: 20, relativeTo: .body)
 
+    #if !os(watchOS)
     static let controlHeight: CGFloat = 48
     static let iconSize: CGFloat = 44
     static let tileRadius: CGFloat = 12
@@ -92,12 +95,19 @@ enum StoryDesignTokens {
         UINavigationBar.appearance().largeTitleTextAttributes = [.font: headingFace(size: size), .foregroundColor: UIColor(ink)]
     }
 
+    #endif
+
     private static func adaptive(_ light: UInt32, _ dark: UInt32, highLight: UInt32? = nil, highDark: UInt32? = nil) -> Color {
+        #if os(watchOS)
+        Color(red: Double(dark >> 16) / 255, green: Double((dark >> 8) & 255) / 255,
+              blue: Double(dark & 255) / 255)
+        #else
         Color(uiColor: UIColor { traits in
             let high = traits.accessibilityContrast == .high
             let rgb = traits.userInterfaceStyle == .dark ? (high ? highDark ?? dark : dark) : (high ? highLight ?? light : light)
             return UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
                            blue: CGFloat(rgb & 255) / 255, alpha: 1)
         })
+        #endif
     }
 }

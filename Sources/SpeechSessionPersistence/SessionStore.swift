@@ -1056,8 +1056,17 @@ public actor SessionStore {
                                                           visitTime: time, linkedMemberIDs: members))
     }
 
+    public func beginCaptureExtraction(id: UUID, asset: UUID) throws {
+        var envelope = try loadEnvelope()
+        guard let index = envelope.sessions.firstIndex(where: { $0.id == id }),
+              envelope.sessions[index].sourceAssets?.contains(where: { $0.id == asset }) == true,
+              envelope.sessions[index].capture?.failedAssets.remove(asset) != nil else { return }
+        try saveEnvelope(envelope)
+    }
+
     /// Commit one extraction checkpoint against the current row, preserving simultaneous filing and detail edits.
-    public func checkpointCapture(id: UUID, asset: UUID?, text: String?, publish: Bool) throws {
+    public func checkpointCapture(id: UUID, asset: UUID?, text: String?, publish: Bool,
+                                  finishIfExtracted: Bool = false) throws {
         var envelope = try loadEnvelope()
         guard let index = envelope.sessions.firstIndex(where: { $0.id == id }),
               var capture = envelope.sessions[index].capture, !publish || !capture.isDraft else { return }
@@ -1087,7 +1096,9 @@ public actor SessionStore {
             }
             envelope.sessions[index].transcript = passages.joined(separator: "\n\n")
         }
-        if publish {
+        let finished = finishIfExtracted && !capture.isDraft && capture.pending &&
+            (envelope.sessions[index].sourceAssets ?? []).allSatisfy { capture.textByAsset[$0.id] != nil }
+        if publish || finished {
             envelope.sessions[index].processingState = .ready
             capture.pending = false
         }
@@ -1246,6 +1257,10 @@ extension SessionStore {
             let temporary = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: temporary) }
             try FileManager.default.copyItem(at: audio, to: temporary)
+            #if os(iOS)
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                                                  ofItemAtPath: temporary.path)
+            #endif
             try FileManager.default.moveItem(at: temporary, to: destination)
         }
         var draft = Session(id: id, date: date, transcript: "", title: "Watch recording", sourceAssets: [asset])

@@ -59,25 +59,13 @@ public final class WhisperKitTranscriptionService: @unchecked Sendable, Transcri
 
     /// Downloads and fully loads the model so subsequent recordings need no network access.
     /// Safe to call multiple times — returns immediately if already cached and loaded.
-    public static func downloadModel(_ modelName: String) async throws {
-        // prewarm: false avoids the extra GPU warm-up; load: true ensures all files are fetched
-        // and compiled so beginStreaming can load instantly from the local cache.
-        _ = try await SharedWhisperKitModel.shared.load(modelName)
+    public static func downloadModel(_ modelName: String, backgroundCompatible: Bool = false) async throws {
+        _ = try await SharedWhisperKitModel.shared.load(modelName, backgroundCompatible: backgroundCompatible)
     }
 
     /// Returns `true` if the model folder exists in WhisperKit's local cache.
     public static func isModelCached(_ modelName: String) async -> Bool {
-        // Check the HuggingFace hub cache directory that WhisperKit uses.
-        guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else {
-            return false
-        }
-        let modelDir = docs
-            .appendingPathComponent("huggingface")
-            .appendingPathComponent("models")
-            .appendingPathComponent("argmaxinc")
-            .appendingPathComponent("whisperkit-coreml")
-            .appendingPathComponent(modelName)
-        return FileManager.default.fileExists(atPath: modelDir.path)
+        SharedWhisperKitModel.localModelFolder(modelName) != nil
     }
 
     public func appendBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -122,7 +110,9 @@ public final class WhisperKitTranscriptionService: @unchecked Sendable, Transcri
                 try wav.write(to: tempURL)
                 defer { try? FileManager.default.removeItem(at: tempURL) }
 
-                let results = try await wk.transcribe(audioPath: tempURL.path)
+                let results: [TranscriptionResult] = try await SharedWhisperKitModel.shared.useDecoder {
+                    try await wk.transcribe(audioPath: tempURL.path)
+                }
                 let text = results
                     .map { $0.textWithPauses }
                     .joined(separator: " ")

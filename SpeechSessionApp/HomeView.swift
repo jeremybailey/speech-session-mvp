@@ -26,6 +26,7 @@ struct HomeView: View {
     @State private var showSummaryDrawer = false
     var askStory: () -> Void = {}
     var refreshStory: () -> Void = {}
+    var reloadStory: () async -> Void = {}
     @Binding var pendingSharedImportURL: URL?
     /// Called after consuming (or rejecting) one App Group handoff so queued files + folder scan can drain.
     var advanceSharedImportQueue: () -> Void = {}
@@ -94,7 +95,9 @@ struct HomeView: View {
     var body: some View {
         Group {
             if storyRecords {
-                StoryRecordsList(home:home,narrative:storyNarrative,showFirstRecordGuide:showFirstRecordGuide,retryStoryLoad:retryStoryLoad,summaryStatus:summaryStatus,shareStory:{showSummaryDrawer=true})
+                StoryRecordsList(home: home, narrative: storyNarrative, showFirstRecordGuide: showFirstRecordGuide,
+                                 retryStoryLoad: retryStoryLoad, summaryStatus: summaryStatus,
+                                 shareStory: { showSummaryDrawer = true }, reloadStory: reloadStory)
             }
             else {HealthSummaryView(model: health, home: home, store: store, canOpenSettings: phase == .idle, openSettings: { showSettings = true })}
         }
@@ -252,7 +255,7 @@ struct HomeView: View {
             guard captureRouter?.capture == nil, !recording.isRecording, !recording.isFinishingWhisper, !recording.isTranscribingFile else { return }
             startLiveRecording(intent: .clinicalVisit)
         }
-        .task(id: "\(backendRaw)|\(whisperKitModel)|\(whisperKitExperimentalUnlock)") {
+        .task(id: "\(backendRaw)|\(whisperKitModel)|\(whisperKitExperimentalUnlock)", priority: .utility) {
             normalizeTranscriptionStorageForDevice()
             await prefetchWhisperKitModelIfNeeded()
         }
@@ -483,8 +486,8 @@ struct HomeView: View {
         guard selectedBackend == .onDeviceWhisperKit else { return }
         let profile = DeviceCapabilityProfile.current
         guard profile.permitsWhisperKitModel(whisperKitModel, experimentalUnlocked: whisperKitExperimentalUnlock) else { return }
-        guard await !WhisperKitModelSetup.isModelCached(whisperKitModel) else { return }
-        try? await WhisperKitModelSetup.downloadModel(whisperKitModel)
+        // During normal use, load the cached model in advance of capture or import.
+        try? await WhisperKitModelSetup.downloadModel(whisperKitModel, backgroundCompatible: true)
     }
 
     private func makeSourceStore() async -> SessionSourceStore {

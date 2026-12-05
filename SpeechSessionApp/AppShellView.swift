@@ -16,6 +16,11 @@ struct AppShellView: View {
         return false
         #endif
     }
+    static func cachedWatchOwner(auth: KindeAuthManager) -> String? {
+        guard auth.isSignedIn, let owner = auth.accountID, PilotAgreementState.hasCachedAcceptance(for: owner) else { return nil }
+        return owner
+    }
+
     private var watchOwner: String? {
         guard kindeAuth.isSignedIn, agreement.acceptedOwner == kindeAuth.accountID else { return nil }
         return agreement.acceptedOwner
@@ -78,7 +83,9 @@ struct AppShellView: View {
             await appModel.syncRecordingLiveActivity()
         }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background { WatchInbox.shared.scheduleUnfinishedRecordings() }
             guard newPhase == .active else { return }
+            WatchInbox.shared.resumeInterruptedOnActivation()
             WatchInbox.shared.configure(owner: watchOwner, model: appModel, auth: kindeAuth)
             Task { await kindeAuth.refreshSessionIfNeeded() }
             Task {
@@ -289,13 +296,18 @@ private final class PilotAgreementState: ObservableObject {
     @Published var error: String?
     private var operation = UUID()
 
+    static func hasCachedAcceptance(for owner: String) -> Bool {
+        guard let cached = UserDefaults.standard.data(forKey: "pilotAgreement.receipt.\(owner)"),
+              let envelope = try? JSONDecoder().decode(Envelope.self, from: cached) else { return false }
+        return envelope.accepted(by: owner)
+    }
+
     func load(auth: KindeAuthManager) async {
         let operationID = UUID(); operation = operationID
         acceptedOwner = nil; document = nil; error = nil; busy = false
         guard auth.isSignedIn, let owner = auth.accountID else { busy = false; return }
         // Only cache a server-issued receipt, scoped to the authenticated account.
-        if let cached = UserDefaults.standard.data(forKey: "pilotAgreement.receipt.\(owner)"),
-           let envelope = try? JSONDecoder().decode(Envelope.self, from: cached), envelope.accepted(by: owner) {
+        if Self.hasCachedAcceptance(for: owner) {
             acceptedOwner = owner
             return
         }
