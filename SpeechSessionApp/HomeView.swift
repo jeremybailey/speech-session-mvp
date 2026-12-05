@@ -40,6 +40,9 @@ struct HomeView: View {
     @AppStorage("speechSession.whisperKitModel") private var whisperKitModel = DeviceCapabilityProfile.tinyWhisperKitModel
     @AppStorage("speechSession.whisperKitExperimentalUnlock") private var whisperKitExperimentalUnlock = false
 
+    @ObservedObject private var appointmentReminders = AppointmentReminders.shared
+    @State private var startingVisit = false
+    @State private var confirmAppointmentRecording = false
     @State private var showSettings = false
     @State private var showAccount = false
     @State private var pulseAnimation = false
@@ -251,6 +254,11 @@ struct HomeView: View {
             await consumePendingSharedImportIfNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("StoryLabAddRecord"))) { _ in if storyRecords && phase == .idle { captureRouter?.newCapture() } }
+        .alert("Record this appointment?", isPresented: $confirmAppointmentRecording) {
+            Button("Record appointment") { if phase == .idle { startLiveRecording(intent: .clinicalVisit) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: appointmentReminders.signal, initial: true) { _, _ in consumeAppointmentTap() }
         .onReceive(NotificationCenter.default.publisher(for: .liveActivityStartRecording)) { _ in
             guard captureRouter?.capture == nil, !recording.isRecording, !recording.isFinishingWhisper, !recording.isTranscribingFile else { return }
             startLiveRecording(intent: .clinicalVisit)
@@ -275,6 +283,7 @@ struct HomeView: View {
             showRecordingError = newValue != nil
         }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active { consumeAppointmentTap() }
             recording.setAppInBackground(newPhase != .active)
         }
     }
@@ -447,9 +456,23 @@ struct HomeView: View {
         let s = Int(t); return String(format: "%d:%02d", s / 60, s % 60)
     }
 
+    private func consumeAppointmentTap() {
+        guard storyRecords, scenePhase == .active, !health.isTransferringData,
+              let tap = appointmentReminders.consume(owner: kindeAuth.accountID) else { return }
+        showSettings = false
+        showAccount = false
+        guard captureRouter?.capture == nil, phase == .idle else { return }
+        switch tap {
+        case .record: startLiveRecording(intent: .clinicalVisit)
+        case .confirm: confirmAppointmentRecording = true
+        }
+    }
+
     private func startLiveRecording(intent: SessionEntryIntent) {
-        guard !health.isTransferringData else { return }
+        guard !health.isTransferringData, !startingVisit else { return }
+        startingVisit = true
         Task {
+            defer { startingVisit = false }
             let creds = await kindeAuth.openAIWhisperCredentials(byokKey: openAIAPIKey)
             recording.prepareForRecording(
                 backend: selectedBackend,

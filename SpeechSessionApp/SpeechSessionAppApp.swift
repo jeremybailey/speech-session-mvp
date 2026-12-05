@@ -16,6 +16,7 @@ struct SpeechSessionAppApp: App {
             let auth = KindeAuthManager()
             _kindeAuth = StateObject(wrappedValue: auth)
             _appModel = StateObject(wrappedValue: AppModel(store: store))
+            AppointmentReminders.shared.configure(store: store, owner: AppShellView.cachedWatchOwner(auth: auth))
             WatchInbox.shared.prepareForBackground(store: store, auth: auth)
         } catch {
             fatalError("Could not open saved entries: \(error)")
@@ -31,6 +32,7 @@ struct SpeechSessionAppApp: App {
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        AppointmentReminders.shared.install()
         WatchInbox.shared.registerBackgroundProcessing()
         return true
     }

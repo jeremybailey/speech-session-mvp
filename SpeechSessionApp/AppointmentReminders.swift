@@ -1,0 +1,278 @@
+import SwiftUI
+import EventKit
+import UserNotifications
+import BackgroundTasks
+import CryptoKit
+import SpeechSessionPersistence
+
+struct AppointmentItem: Identifiable {
+    let id: String
+    let title: String
+    let start: Date
+    let suggested: Bool
+}
+
+@MainActor final class AppointmentReminders: NSObject, ObservableObject, UNUserNotificationCenterDelegate {
+    static let shared = AppointmentReminders()
+    static let category = "cc.appointment"
+    static let record = "cc.appointment.record"
+    static let background = "com.CollectiveCare.pilot.appointment-refresh"
+    private let events = EKEventStore()
+    private let center = UNUserNotificationCenter.current()
+    private let defaults = UserDefaults.standard
+    private var ownerKey: String?
+    private var store: SessionStore?
+    private var revision = 0
+    private var updating = false
+    private var disconnectingTests = Set<String>()
+    @Published private(set) var selection: Set<String> = []
+    @Published private(set) var enabled = false
+    @Published private(set) var overrides: [String:Bool] = [:]
+    @Published var signal = 0
+    @Published var notice = ""
+    var readable: Bool { EKEventStore.authorizationStatus(for: .event) == .fullAccess }
+    var calendars: [EKCalendar] { readable ? events.calendars(for: .event).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : [] }
+    private static func hash(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format:"%02x",$0) }.joined()
+    }
+
+    func configure(store: SessionStore, owner: String?) {
+        self.store = store
+        let next = owner.map { "cc.visit." + Self.hash($0) }
+        guard next != ownerKey else { return }
+        ownerKey = next
+        selection = Set(next.flatMap { defaults.stringArray(forKey:$0+".calendars") } ?? [])
+        enabled = next.map { defaults.bool(forKey:$0+".enabled") } ?? false
+        overrides = next.flatMap { defaults.dictionary(forKey:$0+".overrides") as? [String:Bool] } ?? [:]
+        notice = ""
+        changed()
+    }
+
+    func install() {
+        center.delegate = self
+        let action = UNNotificationAction(identifier: Self.record, title: "Record appointment", options: [.foreground,.authenticationRequired])
+        let category = UNNotificationCategory(identifier: Self.category, actions:[action], intentIdentifiers:[])
+        Task { var categories = await center.notificationCategories(); categories.update(with: category); center.setNotificationCategories(categories) }
+        NotificationCenter.default.addObserver(self, selector:#selector(calendarChanged), name:.EKEventStoreChanged, object: events)
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: Self.background, using:.main) { task in
+            Task { @MainActor in
+                let work = Task { await self.refresh(); task.setTaskCompleted(success: !Task.isCancelled) }
+                task.expirationHandler = { work.cancel() }
+            }
+        }
+    }
+    @objc private func calendarChanged() { changed() }
+
+    func access() async {
+        do {
+            let allowed = try await events.requestFullAccessToEvents()
+            notice = allowed ? "" : "Allow full calendar access in iPhone Settings to find appointments."
+        } catch { notice = "Calendar access is unavailable. Check iPhone Settings." }
+        objectWillChange.send()
+        changed()
+    }
+    func select(_ id: String) {
+        guard let ownerKey else { return }
+        if !selection.insert(id).inserted { selection.remove(id) }
+        defaults.set(Array(selection),forKey:ownerKey+".calendars")
+        changed()
+    }
+    func setEnabled(_ value: Bool) async {
+        guard let key = ownerKey else { return }
+        if value {
+            guard readable, !selection.isEmpty else { notice = "Choose a calendar first."; return }
+            guard (try? await center.requestAuthorization(options:[.alert,.sound])) == true else { notice = "Allow notifications in iPhone Settings."; return }
+        }
+        guard key == ownerKey else { return }
+        enabled = value; defaults.set(value,forKey:key+".enabled")
+        notice = ""; changed()
+    }
+    func disconnect() {
+        guard let key = ownerKey else { return }
+        for suffix in [".enabled",".calendars",".overrides",".pending",".consumed"] { defaults.removeObject(forKey:key+suffix) }
+        disconnectingTests.insert(key)
+        selection = []; overrides = [:]; enabled = false; notice = ""; changed()
+    }
+    func setOverride(_ value: Bool?, for id: String) {
+        guard let ownerKey else { return }
+        overrides[id] = value; defaults.set(overrides,forKey:ownerKey+".overrides"); changed()
+    }
+    func preview(days:Int = 90) async -> [AppointmentItem] {
+        guard let key = ownerKey, readable, !selection.isEmpty else { return [] }
+        let selected = calendars.filter { selection.contains($0.calendarIdentifier) }
+        guard !selected.isEmpty else { return [] }
+        let now = Date()
+        guard let end = Calendar.current.date(byAdding:.day,value:days,to:now) else { return [] }
+        let team = (try? await store?.healthSnapshot().careTeam.filter { $0.duplicateOf == nil }.map(\.name)) ?? []
+        guard ownerKey == key else { return [] }
+        let predicate = events.predicateForEvents(withStart:now,end:end,calendars:selected)
+        return events.events(matching:predicate).compactMap { event in
+            guard let start = event.startDate, start >= now, start < end, !event.isAllDay,
+                  event.status != .canceled, event.attendees?.contains(where:{ $0.isCurrentUser && $0.participantStatus == .declined }) != true else { return nil }
+            let occurrence = event.occurrenceDate ?? start
+            let id = key + "." + Self.hash(event.calendar.calendarIdentifier + "|" + event.calendarItemIdentifier + "|" + String(Int(occurrence.timeIntervalSince1970)))
+            let title = event.title ?? "Untitled event"
+            return AppointmentItem(id:id,title:title,start:start,suggested:AppointmentClassifier.matches(title:title,location:event.location ?? "",team:team))
+        }.sorted { $0.start < $1.start }
+    }
+    func changed() { revision += 1; Task { await refresh() } }
+    private func refresh() async {
+        if updating { return }
+        updating = true
+        defer { updating = false }
+        repeat {
+            let version = revision
+            let active = enabled && readable && ownerKey != nil && !selection.isEmpty
+            let desired = active ? await preview(days:7).filter { overrides[$0.id] ?? $0.suggested } : []
+            let pending = await center.pendingNotificationRequests()
+            guard !Task.isCancelled else { return }
+            if version != revision { continue }
+            let ours = pending.filter { $0.identifier.hasPrefix("cc.visit.") }
+            let tests = ours.filter { $0.identifier.contains(".test.") && $0.identifier.hasPrefix((ownerKey ?? "none")+".") && !disconnectingTests.contains(ownerKey ?? "") }
+            let capacity = max(0,60 - (pending.count - ours.count) - tests.count)
+            let upcoming = Array(desired.prefix(capacity))
+            let keep = Set(upcoming.map(\.id) + tests.map(\.identifier))
+            center.removePendingNotificationRequests(withIdentifiers:ours.map(\.identifier).filter { !keep.contains($0) })
+            let delivered = await center.deliveredNotifications()
+            if version != revision { continue }
+            center.removeDeliveredNotifications(withIdentifiers:delivered.map(\.request.identifier).filter { $0.hasPrefix("cc.visit.") && (!active || !$0.hasPrefix((ownerKey ?? "none")+".")) })
+            for item in upcoming {
+                if version != revision || Task.isCancelled { break }
+                if ours.contains(where:{ $0.identifier == item.id && ($0.content.userInfo["start"] as? Double) == item.start.timeIntervalSince1970 }) { continue }
+                do { try await schedule(id:item.id,start:item.start,test:false) }
+                catch { notice = "Some reminders could not be scheduled. Reopen the app to try again." }
+            }
+            if version == revision {
+                disconnectingTests.removeAll()
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier:Self.background)
+                if active {
+                    let request = BGAppRefreshTaskRequest(identifier:Self.background)
+                    request.earliestBeginDate = Date().addingTimeInterval(24*3600)
+                    try? BGTaskScheduler.shared.submit(request)
+                }
+                break
+            }
+        } while !Task.isCancelled
+    }
+    private func schedule(id:String,start:Date,test:Bool) async throws {
+        let delay = start.timeIntervalSinceNow
+        guard delay > 0 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = test ? "Test appointment" : "Time for your appointment"
+        content.body = "Open to record your visit."
+        content.sound = .default; content.categoryIdentifier = Self.category
+        content.userInfo = ["start":start.timeIntervalSince1970]
+        try await center.add(UNNotificationRequest(identifier:id,content:content,trigger:UNTimeIntervalNotificationTrigger(timeInterval:max(1,delay),repeats:false)))
+    }
+    func testReminder() async {
+        guard let key = ownerKey else { return }
+        do {
+            guard try await center.requestAuthorization(options:[.alert,.sound]) else { notice = "Allow notifications in iPhone Settings."; return }
+            guard ownerKey == key else { return }
+            try await schedule(id:key+".test."+UUID().uuidString,start:Date().addingTimeInterval(15),test:true)
+            notice = "Test reminder scheduled in 15 seconds. Lock your iPhone to try it."
+        } catch { notice = "Couldn’t schedule the test reminder." }
+    }
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification) async -> UNNotificationPresentationOptions {
+        notification.request.content.categoryIdentifier == "cc.appointment" ? [.banner,.sound] : []
+    }
+    nonisolated func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse) async {
+        let request = response.notification.request
+        guard request.content.categoryIdentifier == "cc.appointment", [UNNotificationDefaultActionIdentifier,"cc.appointment.record"].contains(response.actionIdentifier),
+              let start = request.content.userInfo["start"] as? Double else { return }
+        await remember(id:request.identifier,start:start,explicit:response.actionIdentifier == "cc.appointment.record")
+    }
+    private func remember(id:String,start:Double,explicit:Bool) {
+        let fields = id.split(separator:".")
+        guard fields.count >= 4, id.hasPrefix("cc.visit.") else { return }
+        let key = fields.prefix(3).joined(separator:".")
+        guard Date().timeIntervalSince1970 < start+3600 else { return }
+        defaults.set(["id":id,"expires":start+3600,"explicit":explicit],forKey:key+".pending")
+        signal += 1
+    }
+    private func recentResponses(_ key:String) -> [String:Double] {
+        let saved = defaults.dictionary(forKey:key+".consumed") as? [String:Double] ?? [:]
+        return saved.filter { $0.value > Date().timeIntervalSince1970 }
+    }
+    enum Tap { case confirm, record }
+    func consume(owner:String?) -> Tap? {
+        guard let owner, let key = ownerKey, key == "cc.visit."+Self.hash(owner),
+              let pending = defaults.dictionary(forKey:key+".pending") else { return nil }
+        defaults.removeObject(forKey:key+".pending")
+        guard let id = pending["id"] as? String, let expiry = pending["expires"] as? Double, expiry > Date().timeIntervalSince1970,
+              (enabled || id.contains(".test.")), !recentResponses(key).keys.contains(id) else { return nil }
+        var seen = recentResponses(key)
+        seen[id] = expiry
+        defaults.set(seen,forKey:key+".consumed")
+        return pending["explicit"] as? Bool == true ? .record : .confirm
+    }
+}
+
+struct AppointmentReminderSettings: View {
+    @ObservedObject var reminders = AppointmentReminders.shared
+    @Environment(\.scenePhase) private var phase
+    @State private var items: [AppointmentItem] = []
+    @State private var reviewing = false
+    @State private var showSkipped = false
+    @State private var loading = false
+    @State private var refreshID = UUID()
+
+    var body: some View {
+        List {
+            Section {
+                if reminders.readable {
+                    ForEach(reminders.calendars,id:\.calendarIdentifier) { calendar in
+                        Toggle(calendar.title,isOn:Binding(get:{ reminders.selection.contains(calendar.calendarIdentifier) },set:{ _ in reminders.select(calendar.calendarIdentifier) }))
+                    }
+                    if reminders.calendars.isEmpty { Text("No calendars are available on this iPhone.") }
+                } else {
+                    Button("Connect Apple Calendar") { Task { await reminders.access() } }
+                    Link("Open iPhone settings", destination:URL(string:UIApplication.openSettingsURLString)!)
+                }
+            } header: { Text("Calendars") } footer: { Text("Choose calendars to check for appointments. Event details stay on this iPhone.") }
+            Section {
+                Toggle("Remind me at appointment time",isOn:Binding(get:{ reminders.enabled },set:{ value in Task { await reminders.setEnabled(value) } }))
+                    .disabled(!reminders.enabled && (!reminders.readable || reminders.selection.isEmpty))
+                Button("Preview next 90 days") { reviewing = true; refreshID = UUID() }
+                    .disabled(!reminders.readable || reminders.selection.isEmpty)
+                Button("Send test reminder in 15 seconds") { Task { await reminders.testReminder() } }
+                if !reminders.notice.isEmpty { Text(reminders.notice).font(.footnote) }
+            }
+            if reviewing {
+                Section {
+                    Picker("Show",selection:$showSkipped) {
+                        Text("Would remind").tag(false)
+                        Text("Skipped").tag(true)
+                    }.pickerStyle(.segmented)
+                    let filtered = items.filter { (reminders.overrides[$0.id] ?? $0.suggested) != showSkipped }
+                    if loading { ProgressView() }
+                    else if filtered.isEmpty { Text("No matching events in the next 90 days.") }
+                    ForEach(filtered) { item in
+                        VStack(alignment:.leading,spacing:4) {
+                            Text(item.title)
+                            Text(item.start.formatted(date:.abbreviated,time:.shortened)).font(.footnote)
+                            Button(showSkipped ? "Remind me for this event" : "Skip this event") {
+                                let desired = showSkipped
+                                reminders.setOverride(desired == item.suggested ? nil : desired,for:item.id)
+                            }.font(.footnote)
+                        }
+                    }
+                } header: { Text("90-day preview") } footer: { Text("Previewing sends no alerts. Your choices apply when reminders are enabled.") }
+            }
+            if !reminders.selection.isEmpty || reminders.enabled {
+                Button("Disconnect calendars",role:.destructive) { reminders.disconnect(); reviewing = false; items = [] }
+            }
+        }
+        .navigationTitle("Appointment reminders")
+        .task(id:refreshID) {
+            guard reviewing else { return }
+            loading = true
+            let next = await reminders.preview()
+            guard !Task.isCancelled else { return }
+            items = next; loading = false
+        }
+        .onChange(of:reminders.selection) { _,_ in items = [];refreshID = UUID() }
+        .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)) { _ in refreshID = UUID() }
+        .onChange(of:phase) { _,phase in if phase == .active { refreshID = UUID() } }
+    }
+}

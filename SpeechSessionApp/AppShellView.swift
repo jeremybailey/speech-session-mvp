@@ -47,8 +47,10 @@ struct AppShellView: View {
             WatchInbox.shared.configure(owner: watchOwner, model: appModel, auth: kindeAuth)
         }
         .onChange(of: watchOwner, initial: true) { _, owner in
+            AppointmentReminders.shared.configure(store: appModel.store, owner: owner ?? Self.cachedWatchOwner(auth: kindeAuth))
             WatchInbox.shared.configure(owner: owner, model: appModel, auth: kindeAuth)
         }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { AppointmentReminders.shared.changed() } }
         .environmentObject(kindeAuth)
         .font(StoryDesignTokens.body)
         .foregroundStyle(StoryDesignTokens.ink)

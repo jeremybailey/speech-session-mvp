@@ -62,6 +62,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan visit documents so CollectiveCare can extract text for your visit notes.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>CollectiveCare reads your selected calendars on this iPhone to remind you to record practitioner appointments.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Record appointment audio so CollectiveCare can create a transcript for your visit notes.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
@@ -76,12 +78,14 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).transcribe.*</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).appointment-refresh</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).watch-transcription</string>
 	</array>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 		<string>processing</string>
+		<string>fetch</string>
 	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>

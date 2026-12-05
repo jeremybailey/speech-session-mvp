@@ -16,6 +16,8 @@
 		BF02 /* SpeechSessionAppApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR02 /* SpeechSessionAppApp.swift */; };
 		BF03 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR03 /* ContentView.swift */; };
 		BF04 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR04 /* HomeView.swift */; };
+		BFAD1 /* AppointmentReminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = FRAD1 /* AppointmentReminders.swift */; };
+		BFAD2 /* AppointmentClassifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = FRAD2 /* AppointmentClassifier.swift */; };
 		BF05 /* RecordingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR05 /* RecordingView.swift */; };
 		BF06 /* SessionDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FR06 /* SessionDetailView.swift */; };
 		BF07 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FR07 /* Assets.xcassets */; };
@@ -121,6 +123,8 @@
 		FR02 /* SpeechSessionAppApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechSessionAppApp.swift; sourceTree = "<group>"; };
 		FR03 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		FR04 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
+		FRAD1 /* AppointmentReminders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppointmentReminders.swift; sourceTree = "<group>"; };
+		FRAD2 /* AppointmentClassifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppointmentClassifier.swift; sourceTree = "<group>"; };
 		FR05 /* RecordingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingView.swift; sourceTree = "<group>"; };
 		FR06 /* SessionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionDetailView.swift; sourceTree = "<group>"; };
 		FR07 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
@@ -250,6 +254,8 @@
 				FR03 /* ContentView.swift */,
                 FRSTORY,
 				FR04 /* HomeView.swift */,
+				FRAD1 /* AppointmentReminders.swift */,
+				FRAD2 /* AppointmentClassifier.swift */,
 				FR31 /* AddEntryFlowSheet.swift */,
 				FR05 /* RecordingView.swift */,
 				FR06 /* SessionDetailView.swift */,
@@ -522,6 +528,8 @@
 				BF03 /* ContentView.swift in Sources */,
                 BFSTORY,
 				BF04 /* HomeView.swift in Sources */,
+				BFAD1 /* AppointmentReminders.swift in Sources */,
+				BFAD2 /* AppointmentClassifier.swift in Sources */,
 				BF28 /* AddEntryFlowSheet.swift in Sources */,
 				BF05 /* RecordingView.swift in Sources */,
 				BF06 /* SessionDetailView.swift in Sources */,
@@ -707,7 +715,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SpeechSessionApp/SpeechSessionApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 304;
+				CURRENT_PROJECT_VERSION = 305;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SpeechSessionApp/Info.plist;
@@ -737,7 +745,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = SpeechSessionApp/SpeechSessionApp.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 304;
+				CURRENT_PROJECT_VERSION = 305;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = SpeechSessionApp/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.medical";
@@ -765,7 +773,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = VoiceMemoShareExtension/VoiceMemoShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 304;
+				CURRENT_PROJECT_VERSION = 305;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceMemoShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -791,7 +799,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = VoiceMemoShareExtension/VoiceMemoShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 304;
+				CURRENT_PROJECT_VERSION = 305;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = VoiceMemoShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -817,7 +825,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RecordingLiveActivityExtension/RecordingLiveActivityExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 304;
+				CURRENT_PROJECT_VERSION = 305;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecordingLiveActivityExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -843,7 +851,7 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = RecordingLiveActivityExtension/RecordingLiveActivityExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 304;
+				CURRENT_PROJECT_VERSION = 305;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = RecordingLiveActivityExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -863,10 +871,10 @@
 			};
 			name = Release;
 		};
-		WADebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 304; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Debug; };
-		WARelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 304; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Release; };
-		WWDebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 304; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Debug; };
-		WWRelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 304; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Release; };
+		WADebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 305; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Debug; };
+		WARelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp; CURRENT_PROJECT_VERSION = 305; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchCapture/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; }; name = Release; };
+		WWDebug = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 305; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Debug; };
+		WWRelease = {isa = XCBuildConfiguration; buildSettings = { SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4; WATCHOS_DEPLOYMENT_TARGET = 10.0; SKIP_INSTALL = YES; PRODUCT_NAME = "$(TARGET_NAME)"; PRODUCT_BUNDLE_IDENTIFIER = com.CollectiveCare.pilot.watchkitapp.complication; CURRENT_PROJECT_VERSION = 305; MARKETING_VERSION = 1.0993; INFOPLIST_FILE = WatchRecordWidget/Info.plist; SWIFT_VERSION = 5.0; CODE_SIGN_STYLE = Automatic; APPLICATION_EXTENSION_API_ONLY = YES; }; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */

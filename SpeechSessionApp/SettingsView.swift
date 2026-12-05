@@ -327,6 +327,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                NavigationLink("Appointment reminders") { AppointmentReminderSettings() }
 
                 Section {
                     Label {
