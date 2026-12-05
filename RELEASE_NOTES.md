@@ -1,6 +1,6 @@
 # CollectiveCare Release Notes
 
-Before uploading a pilot build, open the launch update on a returning test account and the agreement on a fresh test account. Check both in Light and Dark appearance: each enabled primary button must have a white label on the brand-red fill, including the confirmation label while accepting. Record the results as `launchCTALightModePassed` and `launchCTADarkModePassed` in the release evidence. A previously dismissed update screen does not count as a check.
+Upload the signed pilot build to TestFlight so testers can install it. On the TestFlight build, open the launch update on a returning test account and the agreement on a fresh test account. Check both in Light and Dark appearance: each enabled primary button must have a white label on the brand-red fill, including the confirmation label while accepting. Record the results as `launchCTALightModePassed` and `launchCTADarkModePassed` in the release evidence. A previously dismissed update screen does not count as a check.
 
 ## TestFlight 1.0993 (307)
 
