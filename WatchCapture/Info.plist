@@ -38,7 +38,7 @@
 	<string>Record audio you choose to save to Collective Care on your iPhone.</string>
 	<key>WKApplication</key>
 	<true/>
-	<key>WKBackgroundModes</key>
+	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
 	</array>
