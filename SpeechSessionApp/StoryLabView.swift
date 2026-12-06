@@ -18,6 +18,7 @@ import SpeechSessionFeatures
     @Published var answerDraft = ""
     @Published var answerStatus = ""
     @Published private(set) var sendingQuestion: StoryMessage?
+    private var pendingAnswers: [StoryMessage] = []
     @Published var activeQuestionID: UUID?
     private var narrativeSave: Task<Void,Never>?
     @Published var evidence: [StoryEvidence] = []
@@ -199,7 +200,9 @@ import SpeechSessionFeatures
         throw URLError(.timedOut)
     }
     func reconcile(auth:KindeAuthManager) async {
-        guard !busy else {return};busy=true;defer{busy=false;activeQuestionID=nil;answerDraft="";answerStatus=""}
+        guard !busy else {return}
+        busy=true
+        defer { finishAnswerWork(auth: auth) }
         do {
             let workspace=try await store.storyWorkspace()
             for id in workspace.edits.filter{$0.cancellationPending==true}.map(\.id)+workspace.messages.filter{$0.cancellationPending==true}.map(\.id) {try await sendCancellation(id,auth:auth)}
@@ -210,6 +213,9 @@ import SpeechSessionFeatures
             }
             let questions=try await store.storyWorkspace().messages.filter{$0.role=="user" && $0.state=="queued"}
             for question in questions {
+                // Newly submitted questions have their own place in the serial queue.
+                guard question.id != sendingQuestion?.id,
+                      !pendingAnswers.contains(where: { $0.id == question.id }) else { continue }
                 activeQuestionID=question.id
                 do {try await answer(question,auth:auth)}
                 catch is CancellationError {return}
@@ -219,34 +225,36 @@ import SpeechSessionFeatures
             await reload()
         } catch {self.error="Your question is saved. The answer couldn’t be loaded yet."}
     }
-    func ask(_ text: String, recordID: UUID? = nil, auth: KindeAuthManager) -> UUID? {
-        guard !busy, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+    func ask(_ text: String, recordID: UUID?, auth: KindeAuthManager) async -> UUID? {
+        guard sendingQuestion == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let question = StoryMessage.queuedQuestion(text, recordID: recordID)
-        busy = true
         sendingQuestion = question
-        answerDraft = ""
+        defer { sendingQuestion = nil }
+        do {
+            try await store.addStoryMessage(question)
+        } catch {
+            self.error = "Your question couldn’t be saved. Please try again."
+            return nil
+        }
+        if !workspace.messages.contains(where: { $0.id == question.id }) {
+            workspace.messages.append(question)
+        }
+        pendingAnswers.append(question)
+        startNextAnswer(auth: auth)
+        return question.id
+    }
+
+    private func startNextAnswer(auth: KindeAuthManager) {
+        guard !busy, !pendingAnswers.isEmpty else { return }
+        let question = pendingAnswers.removeFirst()
+        busy = true
+        activeQuestionID = question.id
         Task {
-            defer {
-                busy = false
-                sendingQuestion = nil
-                activeQuestionID = nil
-                answerDraft = ""
-                answerStatus = ""
-            }
-            do {
-                try await store.addStoryMessage(question)
-            } catch {
-                self.error = "Your question couldn’t be saved. Please try again."
-                return
-            }
-            if !workspace.messages.contains(where: { $0.id == question.id }) {
-                workspace.messages.append(question)
-            }
-            activeQuestionID = question.id
+            defer { finishAnswerWork(auth: auth) }
             do {
                 try await answer(question, auth: auth)
             } catch {
-                recordChatFailure(error,questionID:question.id)
+                recordChatFailure(error, questionID: question.id)
             }
             do {
                 workspace = try await store.storyWorkspace()
@@ -254,7 +262,14 @@ import SpeechSessionFeatures
                 self.error = "Your chat couldn’t be loaded. Please reopen it."
             }
         }
-        return question.id
+    }
+
+    private func finishAnswerWork(auth: KindeAuthManager) {
+        busy = false
+        activeQuestionID = nil
+        answerDraft = ""
+        answerStatus = ""
+        startNextAnswer(auth: auth)
     }
     private func recordChatFailure(_ failure:Error,questionID:UUID) {
         failedQuestionID=questionID
@@ -317,6 +332,7 @@ struct StoryLabView: View {
     @StateObject private var chatRouter = StoryFolderRouter()
     @State private var missingChatRecord = false
     @State private var message=""
+    @State private var savingDraft=false
     @State private var composerAddsRecord=false
     @State private var showConversation=false
     @State private var showCheckIn=false
@@ -565,6 +581,9 @@ struct StoryLabView: View {
                                     }
                                 }
                                 if item.role == "assistant",let evidence=item.evidence,!evidence.isEmpty {sourceTags(evidence)}
+                                if item.state == "queued", model.busy, item.id != model.activeQuestionID {
+                                    Text("Waiting for an answer…").font(.footnote)
+                                }
                                 if item.state == "queued",!model.busy {Button("Retry answer"){Task{await model.reconcile(auth:auth)}}}
                             }.frame(maxWidth:.infinity,alignment:.leading).id(item.id)
                         }
@@ -599,14 +618,24 @@ struct StoryLabView: View {
             .safeAreaInset(edge:.bottom) {
                 HStack(alignment:.center) {
                     TextField(chatRecord == nil ? "Ask anything" : "ask anything about this record",text:$message,axis:.vertical).lineLimit(1...6).font(StoryDesignTokens.body).focused($chatFocused)
-                    if let id=model.activeQuestionID,model.busy,showingActiveAnswer {Button{Task{await model.stop(id,auth:auth)}}label:{Image(systemName:"stop.circle.fill").font(.title)}.accessibilityLabel("Stop answer")}
+                    if let id=model.activeQuestionID,model.busy,showingActiveAnswer,message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {Button{Task{await model.stop(id,auth:auth)}}label:{Image(systemName:"stop.circle.fill").font(.title)}.accessibilityLabel("Stop answer")}
                     else {Button {
-                        guard let id = model.ask(message, recordID: chatRecord?.id, auth: auth) else { return }
-                        includeQuestion(id)
-                        message = ""
-                        chatFocused = false
-                        chatScrollRequest = UUID()
-                    } label:{Image(systemName:"arrow.up.circle.fill").font(.largeTitle)}.disabled(model.busy || message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityLabel("Send")}
+                        guard !savingDraft else { return }
+                        savingDraft = true
+                        let draft = message
+                        let scope = chatRecord?.id
+                        Task {
+                            defer { savingDraft = false }
+                            guard let id = await model.ask(draft, recordID: scope, auth: auth),
+                                  scope == chatRecord?.id else { return }
+                            includeQuestion(id)
+                            if message == draft {
+                                message = ""
+                                chatFocused = false
+                            }
+                            chatScrollRequest = UUID()
+                        }
+                    } label:{Image(systemName:"arrow.up.circle.fill").font(.largeTitle).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}.disabled(savingDraft || message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityLabel("Send")}
                 }.tint(StoryDesignTokens.action).padding(.horizontal,16).padding(.vertical,12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:28)).padding(.horizontal,20).padding(.vertical,12)
                 .background {
                     VStack(spacing:0) {
