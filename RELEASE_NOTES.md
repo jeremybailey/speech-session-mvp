@@ -2,6 +2,13 @@
 
 Upload the signed pilot build to TestFlight so testers can install it. On the TestFlight build, open the launch update on a returning test account and the agreement on a fresh test account. Check both in Light and Dark appearance: each enabled primary button must have a white label on the brand-red fill, including the confirmation label while accepting. Record the results as `launchCTALightModePassed` and `launchCTADarkModePassed` in the release evidence. A previously dismissed update screen does not count as a check.
 
+## TestFlight 1.0993 (309)
+
+- **Easier record capture.** Start or stop a recording and add photos, scans, documents, or audio from one toolbar. The controls and live timer stay above the keyboard while you type.
+- **Clearer attachments and record details.** Expand transcripts and extracted text directly beneath each attachment. On a saved record, the summary template is now beside the record actions menu.
+- **More responsive chat.** Questions appear as soon as you tap Send. Use **Ask about my history** from Home or **Ask about this record** from an individual record.
+- **Recording reliability.** If the microphone input is unavailable, the app shows a message so you can retry. Deleting the last audio attachment clears the recording timer.
+
 ## TestFlight 1.0993 (308)
 
 - **Ask anything.** You can send a question while chat is loading, including just after adding a record. Your question is saved while it waits for an answer.

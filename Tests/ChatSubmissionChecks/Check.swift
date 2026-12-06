@@ -58,7 +58,16 @@ struct KindeAuthManager {}
             let text = "Synthetic question"
             let enabled = !sendDisabled(model: model, message: text, savingDraft: false)
             let blankDisabled = sendDisabled(model: model, message: "  ", savingDraft: false)
-            let id = await model.ask(text, recordID: nil, auth: auth)
+            var presentedID: UUID?
+            let id = await model.ask(text, recordID: nil, auth: auth) { pendingID in
+                if model.sendingQuestion?.id == pendingID,
+                   !model.workspace.messages.contains(where: { $0.id == pendingID }) {
+                    presentedID = pendingID
+                }
+            }
+            if presentedID == nil || presentedID != id {
+                failures.append("Question was not presented before saving " + (hasRecord ? "after importing a record" : "with empty history"))
+            }
             let reopened = try SessionStore(storageDirectory: directory)
             let before = try await reopened.storyWorkspace().messages
             let held = model.dispatched.isEmpty

@@ -236,7 +236,7 @@ struct SessionDetailView: View {
         .safeAreaInset(edge: .bottom) {
             if storyLab && !editingNote && selectedTab == .transcript, let askAboutRecord {
                 Button { askAboutRecord(session) } label: {
-                    Label("Ask anything", systemImage: "bubble.left")
+                    Label("Ask about this record", systemImage: "bubble.left")
                         .font(StoryDesignTokens.label)
                         .frame(maxWidth: .infinity, minHeight: StoryDesignTokens.controlHeight)
                 }
@@ -244,7 +244,6 @@ struct SessionDetailView: View {
                 .storyControlStyle()
                 .padding(.horizontal)
                 .padding(.vertical, 6)
-                .accessibilityHint("Ask about this record")
             }
         }
         .background {
@@ -273,38 +272,20 @@ struct SessionDetailView: View {
                         .disabled(savingNote || draftTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             } else {
-            ToolbarItem(placement: .topBarTrailing) {
-                if let shareableURL {
-                    ShareLink(item: shareableURL) { Label("Share original", systemImage: "square.and.arrow.up") }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if let shareableURL {
+                        ShareLink(item: shareableURL) { Label("Share original", systemImage: "square.and.arrow.up") }
+                    }
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    if storyLab {
-                        Button("Copy summary", systemImage: "doc.on.doc") {
-                            UIPasteboard.general.string = copyableSummary
-                            summaryCopied = true
-                            UIAccessibility.post(notification: .announcement, argument: "Summary copied")
-                        }
-                        .disabled(copyableSummary.isEmpty)
-                        Button("Edit record", systemImage: "pencil") { selectedTab = .transcript; beginNoteEdit(.title) }
-                        Button("View source text", systemImage: "doc.text") { rawDrawer = true }
-                        Button("View details", systemImage: "list.bullet") {
-                            selectedTab = .summary
-                        }
-                        Divider()
+                if #available(iOS 26, *), shareableURL != nil {
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if storyLab && selectedTab == .transcript {
+                        templateControls
                     }
-                    if !storyLab {
-                    Button("Regenerate summary", systemImage: "arrow.clockwise") {
-                        if summaryBackend == "onDevice" || cloudSummaryConsent { regenerate() }
-                        else { summaryConsent = true }
-                    }.disabled(regeneratingRecord || (!storyLab && health.isProcessing) || session.transcript.isEmpty)
-                    }
-                    if health.isProcessing { Button("Cancel regeneration") { summaryTask?.cancel() } }
-                    Divider()
-                    Button("Delete record", systemImage: "trash", role: .destructive) { confirmDelete = true }.disabled(retrying)
-                } label: { Image(systemName: "ellipsis") }.accessibilityLabel("Record actions")
-            }
+                    recordActions
+                }
             }
         }
         .confirmationDialog("Check your summary using cloud processing?", isPresented: $summaryConsent, titleVisibility: .visible) {
@@ -544,6 +525,36 @@ struct SessionDetailView: View {
             (session.capture?.pending == true && captureWorker.errors[session.id] == nil)
     }
 
+    private var recordActions: some View {
+        Menu {
+            if storyLab {
+                Button("Copy summary", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = copyableSummary
+                    summaryCopied = true
+                    UIAccessibility.post(notification: .announcement, argument: "Summary copied")
+                }
+                .disabled(copyableSummary.isEmpty)
+                Button("Edit record", systemImage: "pencil") { selectedTab = .transcript; beginNoteEdit(.title) }
+                Button("View source text", systemImage: "doc.text") { rawDrawer = true }
+                Button("View details", systemImage: "list.bullet") { selectedTab = .summary }
+                Divider()
+            } else {
+                Button("Regenerate summary", systemImage: "arrow.clockwise") {
+                    if summaryBackend == "onDevice" || cloudSummaryConsent { regenerate() }
+                    else { summaryConsent = true }
+                }
+                .disabled(regeneratingRecord || health.isProcessing || session.transcript.isEmpty)
+            }
+            if health.isProcessing { Button("Cancel regeneration") { summaryTask?.cancel() } }
+            Divider()
+            Button("Delete record", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                .disabled(retrying)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .accessibilityLabel("Record actions")
+    }
+
     private var templateControls: some View {
         let selection = session.recordSummaryWork?.selection ?? session.recordTemplateSelection ?? .auto
         let resolved = session.recordSummaryWork == nil ? session.appliedRecordTemplate : nil
@@ -564,14 +575,8 @@ struct SessionDetailView: View {
                 Button("Regenerate summary", systemImage: "arrow.clockwise") { regenerate() }
             }
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: selection.menuIcon)
-                Text(selection.menuTitle)
-            }
-            .fixedSize().frame(minHeight: 44)
+            Image(systemName: selection.menuIcon)
         }
-        .font(StoryDesignTokens.font(.subheadline))
-        .foregroundStyle(StoryDesignTokens.secondaryInk)
         .accessibilityLabel("Summary template, " + selection.menuTitle)
         .accessibilityValue(selection == .auto ? (resolved ?? selection.resolved(for: session)).menuTitle : "")
         .disabled(preparingCaptureSummary || session.transcript.isEmpty)
@@ -694,10 +699,7 @@ struct SessionDetailView: View {
 
     private var noteMetadata: some View {
         RecordMetadataRow(session: session, health: health, editTime: { edit = .time },
-                          editTeam: { edit = .team }, editConditions: { pickingFolders = true },
-                          dateOnly: true) {
-            if !editingNote { templateControls }
-        }
+                          editTeam: { edit = .team }, editConditions: { pickingFolders = true })
     }
 
     // Older records have no timestamps. Break long prose at sentence boundaries
@@ -1127,46 +1129,33 @@ private extension RecordTemplateSelection {
     }
 }
 
-struct RecordMetadataRow<TemplateControl: View>: View {
+struct RecordMetadataRow: View {
     let session: Session
     @ObservedObject var health: HealthSummaryModel
     let editTime: () -> Void
     let editTeam: () -> Void
     let editConditions: () -> Void
-    let dateOnly: Bool
-    let templateControl: TemplateControl
-
-    init(session: Session, health: HealthSummaryModel, editTime: @escaping () -> Void,
-         editTeam: @escaping () -> Void, editConditions: @escaping () -> Void, dateOnly: Bool = false,
-         @ViewBuilder templateControl: () -> TemplateControl = { EmptyView() }) {
-        self.session = session
-        self.health = health
-        self.editTime = editTime
-        self.editTeam = editTeam
-        self.editConditions = editConditions
-        self.dateOnly = dateOnly
-        self.templateControl = templateControl()
-    }
 
     var body: some View {
         let ids = health.recordFolders.memberships[session.id] ?? []
         let names = health.recordFolders.folders.filter { ids.contains($0.id) }.map(\.name)
         return ScrollView(.horizontal) {
             HStack(spacing: 16) {
-                Button((session.visitTime ?? session.date).formatted(date: .abbreviated, time: dateOnly ? .omitted : .shortened), systemImage: "calendar") { editTime() }
-                templateControl
+                Button((session.visitTime ?? session.date).formatted(.dateTime.month(.abbreviated).day()), systemImage: "calendar") { editTime() }
                 Button { editTeam() } label: {
                     HStack(spacing: 4) { Image(systemName: "person.2"); if let n = session.linkedMemberIDs?.count, n > 0 { Text("\(n)") } }
                 }.frame(minWidth: 44, minHeight: 44).accessibilityLabel(teamLabel)
                 Button { editConditions() } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: names.isEmpty ? "folder.badge.plus" : "folder")
+                        Image(systemName: StoryDesignTokens.conditionSymbol)
                         if let name = names.first { Text(verbatim: name); if names.count > 1 { Text("+\(names.count - 1)") } }
                     }
                 }.frame(minWidth: 44, minHeight: 44).accessibilityLabel(names.isEmpty ? "Add to condition" : "Conditions: " + names.joined(separator: ", "))
             }.font(StoryDesignTokens.font(.subheadline)).foregroundStyle(StoryDesignTokens.secondaryInk)
                 .buttonStyle(.plain).controlSize(.regular)
-        }.scrollIndicators(.hidden)
+        }
+        .scrollIndicators(.hidden)
+        .imageScale(.large)
     }
 
     private var teamLabel: String {

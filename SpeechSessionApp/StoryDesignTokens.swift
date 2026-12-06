@@ -6,6 +6,7 @@ import UIKit
 /// Theme values for the Collective Care interface. All dimensions are in points.
 /// Font names are PostScript names. Both families are registered in the app bundle.
 enum StoryDesignTokens {
+    static let conditionSymbol = "cross.case"
     static let headingFamily = "EBGaramond-Regular"
     static let bodyFamily = "Inter-Regular"
     static let guideFont = Font.custom("Caveat-Regular", size: 25, relativeTo: .headline).weight(.semibold)

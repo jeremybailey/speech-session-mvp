@@ -84,8 +84,8 @@ struct StoryFolderDestination: View {
 
 private extension SessionFolder {
     var symbol: String {
-        guard let bodySystem, let area = HealthAreaKind(rawValue: bodySystem), area != .other else { return "folder" }
-        return UIImage(systemName: area.symbol) == nil ? "folder" : area.symbol
+        guard let bodySystem, let area = HealthAreaKind(rawValue: bodySystem), area != .other else { return StoryDesignTokens.conditionSymbol }
+        return UIImage(systemName: area.symbol) == nil ? StoryDesignTokens.conditionSymbol : area.symbol
     }
 }
 
@@ -242,7 +242,7 @@ private struct StoryFolderPage: View {
                 }
             } message: { Text("Your records will stay in My health story.") }
             .folderError($error)
-        } else { ContentUnavailableView("Condition unavailable", systemImage: "folder") }
+        } else { ContentUnavailableView("Condition unavailable", systemImage: StoryDesignTokens.conditionSymbol) }
     }
 }
 
@@ -299,7 +299,7 @@ struct RecordFolderChips: View {
         let folders = health.recordFolders.folders.filter { ids.contains($0.id) }
         ScrollView(.horizontal) {
             HStack {
-                if folders.isEmpty { Button("Add to condition", systemImage: "folder.badge.plus", action: edit) }
+                if folders.isEmpty { Button("Add to condition", systemImage: StoryDesignTokens.conditionSymbol, action: edit) }
                 ForEach(folders) { folder in
                     Button(folder.name, systemImage: folder.symbol, action: edit)
                         .accessibilityHint("Change conditions for this record")
@@ -395,7 +395,7 @@ private struct CreateFolderButton: View {
     var body: some View {
         Button(action: action) {
             HStack {
-                Image(systemName: "folder.badge.plus").accessibilityHidden(true)
+                Image(systemName: StoryDesignTokens.conditionSymbol).accessibilityHidden(true)
                 Text("Create condition")
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)

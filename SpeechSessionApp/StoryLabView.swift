@@ -225,11 +225,13 @@ import SpeechSessionFeatures
             await reload()
         } catch {self.error="Your question is saved. The answer couldn’t be loaded yet."}
     }
-    func ask(_ text: String, recordID: UUID?, auth: KindeAuthManager) async -> UUID? {
+    func ask(_ text: String, recordID: UUID?, auth: KindeAuthManager,
+             onSending: (UUID) -> Void = { _ in }) async -> UUID? {
         guard sendingQuestion == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let question = StoryMessage.queuedQuestion(text, recordID: recordID)
         sendingQuestion = question
         defer { sendingQuestion = nil }
+        onSending(question.id)
         do {
             try await store.addStoryMessage(question)
         } catch {
@@ -553,7 +555,7 @@ struct StoryLabView: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:24) {
                         if visibleChat.isEmpty {
-                            Text(chatRecord.map { "Ask anything about " + $0.displayTitle } ?? "Ask anything about your health story and records")
+                            Text(chatRecord.map { "Ask anything about " + $0.displayTitle } ?? "Ask about my history")
                                 .font(StoryDesignTokens.heading(.largeTitle, weight: .regular))
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -581,10 +583,11 @@ struct StoryLabView: View {
                                     }
                                 }
                                 if item.role == "assistant",let evidence=item.evidence,!evidence.isEmpty {sourceTags(evidence)}
-                                if item.state == "queued", model.busy, item.id != model.activeQuestionID {
+                                if item.state == "queued", model.busy,
+                                   item.id != model.sendingQuestion?.id, item.id != model.activeQuestionID {
                                     Text("Waiting for an answer…").font(.footnote)
                                 }
-                                if item.state == "queued",!model.busy {Button("Retry answer"){Task{await model.reconcile(auth:auth)}}}
+                                if item.state == "queued",!model.busy,item.id != model.sendingQuestion?.id {Button("Retry answer"){Task{await model.reconcile(auth:auth)}}}
                             }.frame(maxWidth:.infinity,alignment:.leading).id(item.id)
                         }
                         if model.busy && showingActiveAnswer {
@@ -617,7 +620,7 @@ struct StoryLabView: View {
             }
             .safeAreaInset(edge:.bottom) {
                 HStack(alignment:.center) {
-                    TextField(chatRecord == nil ? "Ask anything" : "ask anything about this record",text:$message,axis:.vertical).lineLimit(1...6).font(StoryDesignTokens.body).focused($chatFocused)
+                    TextField(chatRecord == nil ? "What would you like to know?" : "ask anything about this record",text:$message,axis:.vertical).lineLimit(1...6).font(StoryDesignTokens.body).focused($chatFocused)
                     if let id=model.activeQuestionID,model.busy,showingActiveAnswer,message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {Button{Task{await model.stop(id,auth:auth)}}label:{Image(systemName:"stop.circle.fill").font(.title)}.accessibilityLabel("Stop answer")}
                     else {Button {
                         guard !savingDraft else { return }
@@ -626,14 +629,22 @@ struct StoryLabView: View {
                         let scope = chatRecord?.id
                         Task {
                             defer { savingDraft = false }
-                            guard let id = await model.ask(draft, recordID: scope, auth: auth),
-                                  scope == chatRecord?.id else { return }
-                            includeQuestion(id)
-                            if message == draft {
-                                message = ""
-                                chatFocused = false
+                            var provisionalID: UUID?
+                            let savedID = await model.ask(draft, recordID: scope, auth: auth) { id in
+                                guard showConversation, scope == chatRecord?.id else { return }
+                                provisionalID = id
+                                includeQuestion(id)
+                                if message == draft {
+                                    message = ""
+                                    chatFocused = false
+                                }
+                                chatScrollRequest = UUID()
                             }
-                            chatScrollRequest = UUID()
+                            if savedID == nil, let provisionalID, visibleChatIDs.contains(provisionalID) {
+                                visibleChatIDs.remove(provisionalID)
+                                visibleChatIDs.remove(IncrementalRecordUpdate.stableID("story-answer:" + provisionalID.uuidString))
+                                if message.isEmpty { message = draft }
+                            }
                         }
                     } label:{Image(systemName:"arrow.up.circle.fill").font(.largeTitle).frame(minWidth:44,minHeight:44).contentShape(Rectangle())}.disabled(savingDraft || message.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty).accessibilityLabel("Send")}
                 }.tint(StoryDesignTokens.action).padding(.horizontal,16).padding(.vertical,12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:28)).padding(.horizontal,20).padding(.vertical,12)

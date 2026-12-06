@@ -58,15 +58,19 @@ public final class AudioRecordingService: @unchecked Sendable {
         self.onBuffer = handler
         captureActive = true
 
-        if let outputFileURL {
-            let directory = outputFileURL.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            recordingFileURL = outputFileURL
+        do {
+            if let outputFileURL {
+                let directory = outputFileURL.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                recordingFileURL = outputFileURL
+            }
+
+            try startEngineTapAndFileWriter()
+            installNotificationObserversIfNeeded()
+        } catch {
+            stopRecording()
+            throw error
         }
-
-        try startEngineTapAndFileWriter()
-
-        installNotificationObserversIfNeeded()
     }
 
     /// Stops the engine tap but keeps the file open and handler wired for resume.
@@ -85,11 +89,12 @@ public final class AudioRecordingService: @unchecked Sendable {
     /// Removes the tap, stops the engine, and deactivates the session.
     @discardableResult
     public func stopRecording() -> URL? {
+        guard captureActive || recordingFileURL != nil else { return nil }
         let savedURL = recordingFileURL
         captureActive = false
+        removeTapAndStopEngine()
         audioFile = nil
         recordingFileURL = nil
-        removeTapAndStopEngine()
         onBuffer = nil
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         return savedURL
@@ -110,13 +115,19 @@ public final class AudioRecordingService: @unchecked Sendable {
         removeTapAndStopEngine()
 
         let input = engine.inputNode
+        let hardwareFormat = input.inputFormat(forBus: 0)
         let format = input.outputFormat(forBus: 0)
+        // AVAudioEngine raises an Objective-C exception for an invalid input tap format.
+        guard hardwareFormat.sampleRate.isFinite, hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+              format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
+            throw AudioRecordingError.inputUnavailable
+        }
 
         if audioFile == nil, let recordingFileURL {
             audioFile = try AVAudioFile(forWriting: recordingFileURL, settings: format.settings)
         }
 
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self else { return }
             self.onBuffer?(buffer)
             if let audioFile = self.audioFile {
@@ -136,9 +147,8 @@ public final class AudioRecordingService: @unchecked Sendable {
     }
 
     private func removeTapAndStopEngine() {
-        let input = engine.inputNode
         if tapInstalled {
-            input.removeTap(onBus: 0)
+            engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
         }
         if engine.isRunning {

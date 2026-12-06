@@ -109,7 +109,7 @@ struct HomeView: View {
         .toolbar {
             if storyRecords {
                 ToolbarItem(placement:.topBarLeading) {
-                    NavigationLink(value: StoryRoute.folders) { Image(systemName: "folder") }
+                    NavigationLink(value: StoryRoute.folders) { Image(systemName: StoryDesignTokens.conditionSymbol) }
                         .tint(StoryDesignTokens.ink)
                         .accessibilityLabel("Conditions")
                 }
@@ -284,7 +284,7 @@ struct HomeView: View {
         }
     }
 
-    // MARK: - Bottom + button & active-state pills
+    // MARK: - Add record and active-state controls
 
     @ViewBuilder
     private var bottomAccessoryBar: some View {

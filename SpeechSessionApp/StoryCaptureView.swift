@@ -29,8 +29,7 @@ final class CaptureEditor: ObservableObject {
     private func showWidget() {
         RecordingLiveActivityBridge.clearPendingCommands()
         Self.active = self
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let anchor = Date().addingTimeInterval(-(record.capture?.duration ?? 0))
+        guard ActivityAuthorizationInfo().areActivitiesEnabled, let anchor = recordingSince else { return }
         activity = try? Activity.request(attributes: RecordingActivityAttributes(sessionTitle: "Recording"),
             content: ActivityContent(state: .init(phase: .recording, timerAnchor: anchor, frozenElapsedSeconds: 0), staleDate: nil), pushType: nil)
     }
@@ -90,6 +89,7 @@ final class CaptureEditor: ObservableObject {
         self.record = record
         self.store = store
         self.sources = SessionSourceStore(storageDirectory: store.storageDirectory)
+        resetDurationIfNoAudio()
         microphone.onSessionEvent = { [weak self] event in
             Task { @MainActor in
                 switch event {
@@ -125,10 +125,17 @@ final class CaptureEditor: ObservableObject {
         try await write?.value
     }
 
+    private func resetDurationIfNoAudio() {
+        if record.sourceAssets?.contains(where: { $0.kind == .audio }) != true {
+            record.capture?.duration = 0
+        }
+    }
+
     func remove(_ asset: SessionSourceAsset) {
         record.sourceAssets?.removeAll { $0.id == asset.id }
         record.capture?.textByAsset.removeValue(forKey: asset.id)
         record.capture?.failedAssets.remove(asset.id)
+        resetDurationIfNoAudio()
         changed()
         let saved = write
         let url = sources.url(for: asset, sessionID: record.id)
@@ -246,7 +253,6 @@ struct StoryCaptureView: View {
               !editor.starting, editor.recordingSince == nil else { return false }
         return !home.sessions.contains { $0.capture?.isDraft != true }
     }
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var importing = false
     @Environment(\.scenePhase) private var phase
     private enum Extra: String, Identifiable {
@@ -276,65 +282,39 @@ struct StoryCaptureView: View {
                     TextField("Untitled record", text: field(\.patientTitle), axis: .vertical)
                         .font(StoryDesignTokens.pageTitle)
                         .accessibilityIdentifier("Capture title")
-                    RecordMetadataRow(session: editor.record, health: health, editTime: { extra = .time },
-                                      editTeam: { extra = .team }, editConditions: { extra = .conditions })
-                    TextField("write notes here, transcribe a recording or extract text from photos and files below", text: field(\.notes), axis: .vertical)
+                    RecordMetadataRow(session: editor.record, health: health,
+                                      editTime: { extra = .time }, editTeam: { extra = .team },
+                                      editConditions: { extra = .conditions })
+                    TextField("Add a note…", text: field(\.notes), axis: .vertical)
                         .focused($writingNotes)
                         .font(StoryDesignTokens.body).lineLimit(6...)
                         .accessibilityIdentifier("Capture notes")
                     let savedCapture = home.sessions.first(where: { $0.id == editor.record.id })?.capture
-                    ForEach(editor.record.sourceAssets ?? []) { asset in
-                        let sourceText = savedCapture?.textByAsset[asset.id] ?? editor.record.capture?.textByAsset[asset.id]
-                        HStack {
-                            Button {
-                                preview = editor.sources.url(for: asset, sessionID: editor.record.id)
-                            } label: {
-                                Label(asset.displayName, systemImage: asset.kind == .audio ? "waveform" : asset.kind == .image ? "photo" : "doc")
+                    let assets = editor.record.sourceAssets ?? []
+                    VStack(spacing: 0) {
+                        ForEach(assets) { asset in
+                            let sourceText = savedCapture?.textByAsset[asset.id] ?? editor.record.capture?.textByAsset[asset.id]
+                            attachmentRow(asset, sourceText: sourceText)
+                            if asset.id != assets.last?.id {
+                                Divider()
                             }
-                            Spacer()
-                            Button {
-                                editor.remove(asset)
-                            } label: { Image(systemName: "minus.circle") }
-                            .disabled(asset.id == editor.recordingAssetID)
-                            .accessibilityLabel("Remove " + asset.displayName)
-                        }.frame(minHeight: 44)
-                        .onChange(of: processing.audioProgress[asset.id] != nil) { _, active in
-                            if active { editor.extract(asset) }
-                        }
-                        if let sourceText, !sourceText.isEmpty {
-                            DisclosureGroup("Source text", isExpanded: Binding(
-                                get: { expandedAssets.contains(asset.id) }, set: { expanded in
-                                    if expanded { expandedAssets.insert(asset.id) } else { expandedAssets.remove(asset.id) }
-                                }
-                            )) {
-                                Text(verbatim: sourceText)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
-                            }
-                        } else if let progress = processing.audioProgress[asset.id] {
-                            StoryThinkingStatus(progress)
-                        } else if editor.extracting.contains(asset.id) {
-                            StoryThinkingStatus(asset.kind == .audio ? "Transcribing…" : asset.kind == .image ? "Reading photo…" : "Reading file…")
-                        } else if editor.record.capture?.failedAssets.contains(asset.id) == true {
-                            if let message = processing.audioErrors[asset.id] {
-                                Text(message).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
-                            }
-                            Button(asset.kind == .audio ? "Couldn’t transcribe this recording · Retry" : "Couldn’t read this attachment · Retry") {
-                                if asset.kind == .audio { editor.transcribeWithBackgroundTime(asset) }
-                                else { editor.extract(asset) }
-                            }
-                        }
-                        if let status = processing.backgroundStatus(assetID: asset.id) {
-                            Text(status).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
-                        } else if processing.pausedAudio.contains(asset.id) {
-                            Text(CaptureProcessing.pausedAudioMessage).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
                         }
                     }
                 }.padding().frame(maxWidth: .infinity, alignment: .leading)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(StoryDesignTokens.canvas)
-            .safeAreaInset(edge: .bottom) { controls }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 6) {
+                    captureStatus
+                    HStack(spacing: 10) {
+                        recordControl
+                        attachmentActions
+                    }
+                    .padding(.horizontal, 12)
+                }
+                .padding(.bottom, 8)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
@@ -350,8 +330,13 @@ struct StoryCaptureView: View {
                         }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { close(commit: true) }
-                        .disabled(!editor.hasContent || importing)
+                    Button {
+                        close(commit: true)
+                    } label: {
+                        Image(systemName: "checkmark")
+                    }
+                    .accessibilityLabel("Save record")
+                    .disabled(!editor.hasContent || importing)
                 }
             }
         }
@@ -428,48 +413,121 @@ struct StoryCaptureView: View {
         } message: { Text(editor.error ?? "") }
     }
 
-    private static let reminder = "Ask everyone’s permission before recording."
+    private func attachmentRow(_ asset: SessionSourceAsset, sourceText: String?) -> some View {
+        let textTitle = asset.kind == .audio ? "Transcript" : "Extracted text"
+        let text = sourceText.flatMap { $0.isEmpty ? nil : $0 }
+        let symbol = asset.kind == .audio ? "waveform" : asset.kind == .image ? "photo" : "doc"
 
-    private var controls: some View {
-        VStack(spacing: 8) {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(spacing: 8))
-                : AnyLayout(HStackLayout(spacing: 10))
-            Group {
-                if showCaptureGuide {
-                    if typeSize.isAccessibilitySize {
-                        ScrollView {
-                            guidedControls
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                if let text {
+                    DisclosureGroup(isExpanded: Binding(
+                        get: { expandedAssets.contains(asset.id) },
+                        set: { expanded in
+                            if expanded { expandedAssets.insert(asset.id) }
+                            else { expandedAssets.remove(asset.id) }
                         }
-                        .frame(maxHeight: 300)
-                    } else {
-                        guidedControls
+                    )) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button("Open original", systemImage: "arrow.up.right.square") {
+                                preview = editor.sources.url(for: asset, sessionID: editor.record.id)
+                            }
+                            .frame(minHeight: 44)
+
+                            Text(textTitle)
+                                .font(.subheadline.weight(.semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            Text(verbatim: text)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        Label(asset.displayName, systemImage: symbol)
+                            .foregroundStyle(StoryDesignTokens.ink)
+                            .lineLimit(2)
+                            .frame(minHeight: 52)
                     }
                 } else {
-                    layout {
-                        recordControl
-                        if active || paused {
-                            TimelineView(.periodic(from: .now, by: 1)) { tick in
-                                let seconds = Int((editor.record.capture?.duration ?? 0) + (editor.recordingSince.map { max(0, tick.date.timeIntervalSince($0)) } ?? 0))
-                                Text(String(format: "%d:%02d", seconds / 60, seconds % 60)).monospacedDigit().fixedSize()
-                            }
-                        }
-                        attachmentControl
+                    Button {
+                        preview = editor.sources.url(for: asset, sessionID: editor.record.id)
+                    } label: {
+                        Label(asset.displayName, systemImage: symbol)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
-
+                Button(role: .destructive) {
+                    expandedAssets.remove(asset.id)
+                    editor.remove(asset)
+                } label: {
+                    Image(systemName: "minus.circle")
+                        .foregroundStyle(StoryDesignTokens.action)
+                        .frame(width: 56, height: 52)
+                        .contentShape(Rectangle())
+                }
+                .disabled(asset.id == editor.recordingAssetID)
+                .buttonStyle(.plain)
+                // The native disclosure header adds a top inset around its label.
+                .padding(.top, text == nil ? 0 : 4)
+                .accessibilityLabel("Remove " + asset.displayName)
             }
-            .font(StoryDesignTokens.font(.body, weight: .medium))
-            .controlSize(.regular)
-            .buttonBorderShape(.capsule)
-            if showReminder {
-                Text(Self.reminder)
-                    .font(.footnote).multilineTextAlignment(.center)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+
+            if text == nil, let progress = processing.audioProgress[asset.id] {
+                StoryThinkingStatus(progress)
+            } else if text == nil, editor.extracting.contains(asset.id) {
+                StoryThinkingStatus(asset.kind == .audio ? "Transcribing…" : asset.kind == .image ? "Reading photo…" : "Reading file…")
+            } else if text == nil, editor.record.capture?.failedAssets.contains(asset.id) == true {
+                if let message = processing.audioErrors[asset.id] {
+                    Text(message).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
+                }
+                Button(asset.kind == .audio ? "Couldn’t transcribe this recording · Retry" : "Couldn’t read this attachment · Retry") {
+                    if asset.kind == .audio { editor.transcribeWithBackgroundTime(asset) }
+                    else { editor.extract(asset) }
+                }
+            }
+            if let status = processing.backgroundStatus(assetID: asset.id) {
+                Text(status).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
+            } else if processing.pausedAudio.contains(asset.id) {
+                Text(CaptureProcessing.pausedAudioMessage).font(StoryDesignTokens.caption).foregroundStyle(StoryDesignTokens.secondaryInk)
             }
         }
-        .padding(.horizontal).padding(.vertical, 8)
+        .padding(.vertical, 4)
+        .onChange(of: processing.audioProgress[asset.id] != nil) { _, active in
+            if active { editor.extract(asset) }
+        }
+    }
+
+    private static let reminder = "Ask everyone’s permission before recording."
+
+    private var captureStatus: some View {
+        VStack(spacing: 8) {
+            if showCaptureGuide {
+                Text("Record a visit or add photos and files to your health story.")
+                    .multilineTextAlignment(.center)
+            }
+            if let start = editor.recordingSince {
+                HStack(spacing: 8) {
+                    Image(systemName: "circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(StoryDesignTokens.action)
+                        .accessibilityHidden(true)
+                    Text("Recording")
+                        .fontWeight(.semibold)
+                    Text(start, style: .timer)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if showReminder {
+                Text(Self.reminder)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .font(.footnote)
+        .padding(.horizontal)
         .task(id: editor.recordingSince) {
             guard let start = editor.recordingSince else { showReminder = false; return }
             showReminder = true
@@ -482,57 +540,62 @@ struct StoryCaptureView: View {
     }
 
     private var active: Bool { editor.recordingSince != nil }
-    private var paused: Bool { (editor.record.capture?.duration ?? 0) > 0 }
 
     private var recordControl: some View {
-        let prominent = !active && !editor.starting
-        return Button {
+        Button {
             if editor.starting { editor.cancelPendingStart() }
             else if active { editor.pause(allowBackgroundTranscription: true) }
             else { Task { await editor.start() } }
         } label: {
-            Label(editor.starting ? "Cancel" : active ? "Pause" : paused ? "Resume" : "Record",
-                  systemImage: editor.starting ? "xmark" : active ? "pause.fill" : "mic.fill")
-                .foregroundStyle(prominent ? StoryDesignTokens.onAction : StoryDesignTokens.ink)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            let icon = Label(editor.starting ? "Cancel recording" : active ? "Stop recording" : "Record",
+                             systemImage: editor.starting ? "xmark" : active ? "stop.fill" : "mic.fill")
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .foregroundStyle(StoryDesignTokens.onAction)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+            if #available(iOS 26, *) {
+                icon.glassEffect(.regular.tint(StoryDesignTokens.primaryButtonFill).interactive(), in: Circle())
+            } else {
+                icon.background(StoryDesignTokens.primaryButtonFill, in: Circle())
+            }
         }
-        .storyControlStyle(prominent: prominent)
+        .buttonStyle(.plain)
         .accessibilityHint(active || editor.starting ? "" : Self.reminder)
     }
 
-    private var attachmentControl: some View {
-        Menu {
-            Button("Photo library", systemImage: "photo.on.rectangle") { library = true }
-            Button("Camera", systemImage: "camera") { camera = true }
+    private var attachmentActions: some View {
+        HStack(spacing: 0) {
+            attachmentButton("Photo library", symbol: "photo.on.rectangle") { library = true }
+            attachmentButton("Camera", symbol: "camera") { camera = true }
                 .disabled(!UIImagePickerController.isSourceTypeAvailable(.camera))
-            Button("Import document", systemImage: "doc") { fileTypes = [.pdf, .plainText]; filePicker = true }
-            Button("Scan pages", systemImage: "doc.viewfinder") { scanner = true }
+            attachmentButton("Scan pages", symbol: "doc.viewfinder") { scanner = true }
                 .disabled(!VNDocumentCameraViewController.isSupported)
-            Button("Import audio", systemImage: "waveform") { fileTypes = [.audio]; filePicker = true }
-        } label: {
-            Label("Attach", systemImage: "paperclip")
-                .frame(maxWidth: .infinity, minHeight: 44)
+            attachmentButton("Import document", symbol: "doc") {
+                fileTypes = [.pdf, .plainText]
+                filePicker = true
+            }
+            attachmentButton("Import audio", symbol: "waveform") {
+                fileTypes = [.audio]
+                filePicker = true
+            }
         }
-        .storyControlStyle()
+        .foregroundStyle(.primary)
         .disabled(importing)
+        .liquidGlassCapsule()
     }
 
-    private var guidedControls: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 16))
-            : AnyLayout(HStackLayout(alignment: .bottom, spacing: 10))
-        return layout {
-            VStack(spacing: 8) {
-                StorySpeechBubble(text: "Record a visit\nor voice journal.\nGet a transcript\nand summary…", symbols: ["waveform"])
-                recordControl
-            }
-
-            VStack(spacing: 8) {
-                StorySpeechBubble(text: "Add lab reports,\nmedication photos\nor care plans for\na summary…", symbols: ["photo", "doc"])
-                attachmentControl
-            }
-            .buttonStyle(.plain)
+    private func attachmentButton(
+        _ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private func resumePendingAttachments() {

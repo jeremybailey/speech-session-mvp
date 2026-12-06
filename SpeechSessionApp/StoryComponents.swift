@@ -128,20 +128,26 @@ struct StoryActionDock: View {
     var body: some View {
         VStack(spacing: 4) {
             if guideToAdd {
-                StorySpeechBubble(text: "Transcribe a visit, record a voice journal, or add a photo or file. We’ll pull the key details into your health story…", trailingTargetWidth: addButtonWidth, symbols: ["note.text", "waveform", "photo", "doc"], heading: "Add your first record")
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.top, 12)
+                StorySpeechBubble(
+                    text: "Transcribe a visit, record a voice journal, or add a photo or file. We’ll pull the key details into your health story…",
+                    trailingTargetWidth: addButtonWidth,
+                    symbols: ["note.text", "waveform", "photo", "doc"],
+                    heading: "Add your first record"
+                )
+                .padding(.top, 12)
             }
             HStack(alignment: .bottom, spacing: 12) {
                 Button(action: ask) {
-                    Label("Ask anything", systemImage: "bubble.left")
+                    Label("Ask about my history", systemImage: "bubble.left")
                         .font(StoryDesignTokens.label)
+                        .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, minHeight: StoryDesignTokens.controlHeight)
                 }
                 .buttonBorderShape(.capsule)
                 .storyControlStyle()
                 Button(action: add) {
-                    Image(systemName: "plus").font(StoryDesignTokens.label)
+                    Image(systemName: "square.and.pencil")
+                        .font(StoryDesignTokens.label)
                         .foregroundStyle(StoryDesignTokens.onAction)
                         .frame(width: StoryDesignTokens.controlHeight, height: StoryDesignTokens.controlHeight)
                 }
@@ -150,7 +156,8 @@ struct StoryActionDock: View {
                 .accessibilityLabel("Add record")
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { addButtonWidth = $0 }
             }
-        }.controlSize(.regular)
+        }
+        .controlSize(.regular)
     }
 }
 
@@ -171,8 +178,7 @@ struct StoryEmptyRecord: View {
                 .opacity(0.65)
                 .accessibilityHidden(true)
 
-            StoryOnboardingCopy(detail: "Extracted summaries of recordings, photos and files will appear here. Tap + below to add your first record.")
-                .accessibilityLabel("Extracted summaries of recordings, photos and files will appear here. Use the Add record button below to get started.")
+            StoryOnboardingCopy(detail: "Extracted summaries of recordings, photos and files will appear here. Tap Add record below to get started.")
         }
         .padding(.vertical, 8)
         .listRowSeparator(.hidden)

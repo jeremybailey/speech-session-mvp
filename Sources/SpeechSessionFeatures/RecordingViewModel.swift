@@ -849,6 +849,8 @@ private extension AudioRecordingError {
             return "Recording is only supported on iOS."
         case .engineStartFailed:
             return "Could not start audio capture."
+        case .inputUnavailable:
+            return localizedDescription
         }
     }
 }
