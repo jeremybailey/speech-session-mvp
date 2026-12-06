@@ -138,7 +138,7 @@ struct StoryActionDock: View {
             }
             HStack(alignment: .bottom, spacing: 12) {
                 Button(action: ask) {
-                    Label("Ask about my history", systemImage: "bubble.left")
+                    Label("Ask about my health story", systemImage: "bubble.left")
                         .font(StoryDesignTokens.label)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, minHeight: StoryDesignTokens.controlHeight)

@@ -555,7 +555,7 @@ struct StoryLabView: View {
                 ScrollView {
                     VStack(alignment:.leading,spacing:24) {
                         if visibleChat.isEmpty {
-                            Text(chatRecord.map { "Ask anything about " + $0.displayTitle } ?? "Ask about my history")
+                            Text(chatRecord.map { "Ask anything about " + $0.displayTitle } ?? "Ask about my health story")
                                 .font(StoryDesignTokens.heading(.largeTitle, weight: .regular))
                                 .multilineTextAlignment(.center)
                                 .fixedSize(horizontal: false, vertical: true)

@@ -4,10 +4,10 @@ Upload the signed pilot build to TestFlight so testers can install it. On the Te
 
 ## TestFlight 1.0993 (309)
 
-- **Easier record capture.** Start or stop a recording and add photos, scans, documents, or audio from one toolbar. The controls and live timer stay above the keyboard while you type.
-- **Clearer attachments and record details.** Expand transcripts and extracted text directly beneath each attachment. On a saved record, the summary template is now beside the record actions menu.
-- **More responsive chat.** Questions appear as soon as you tap Send. Use **Ask about my history** from Home or **Ask about this record** from an individual record.
-- **Recording reliability.** If the microphone input is unavailable, the app shows a message so you can retry. Deleting the last audio attachment clears the recording timer.
+- **Visit reminders.** Open **Visit reminders** from the Account menu to review a year of upcoming appointments. Add reminders from your calendar or remove them from the list. Alerts use Time Sensitive delivery where iOS allows it.
+- **Easier record capture.** Record, add photos, scan pages, or import files from one toolbar that stays above the keyboard. Expand transcripts and extracted text beneath each attachment.
+- **More responsive chat.** Questions appear as soon as you tap Send. Use **Ask about my health story** from Home or **Ask about this record** from a saved record.
+- **Recording fixes.** The app shows a retry message if the microphone is unavailable. Deleting the last audio attachment clears the timer.
 
 ## TestFlight 1.0993 (308)
 

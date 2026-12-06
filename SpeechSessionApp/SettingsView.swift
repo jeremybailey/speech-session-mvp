@@ -384,12 +384,6 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var settingsRows: some View {
-        NavigationLink {
-            AppointmentReminderSettings()
-        } label: {
-            Label("Appointment reminders", systemImage: "calendar.badge.clock")
-        }
-
         Section {
             Label {
                 Text("CollectiveCare helps capture and organize visit notes, but it is not medical advice. Review summaries for accuracy before using or sharing them.")

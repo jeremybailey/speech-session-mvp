@@ -259,7 +259,7 @@ private struct IntroAgreementView: View {
                     Text(releaseLabel).font(StoryDesignTokens.font(.caption)).foregroundStyle(StoryDesignTokens.secondaryInk)
                 }
                 releaseFeature("doc.text", "Redesigned practitioner summary", "We’re working directly with practitioners to make the summary more useful during visits. Preview your shareable PDF. Sensitive details are hidden by default, and you can choose to include them.")
-                releaseFeature("calendar.badge.clock", "Appointment reminders", "Connect Apple Calendar in Settings → Appointment reminders. Preview the next 90 days and choose which visits to be reminded about. Tap a reminder to open a new record.")
+                releaseFeature("calendar.badge.clock", "Visit reminders", "Open Visit reminders from the account menu to connect Apple Calendar. Review the next year of appointments and choose which visits to be reminded about. Tap a reminder to open a new record.")
                 releaseFeature("applewatch", "Apple Watch recording", "After updating on iPhone, open CollectiveCare in TestFlight and install the watch app under Information. Add Collective Care → Record to your watch face for one-tap recording.")
                 releaseFeature("trash", "Swipe left to delete", "Swipe left on a record in your health history and tap Delete. Confirm to remove the record and its original files, or cancel to keep it.")
 

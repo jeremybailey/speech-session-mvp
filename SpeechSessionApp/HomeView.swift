@@ -42,10 +42,11 @@ struct HomeView: View {
 
     @ObservedObject private var appointmentReminders = AppointmentReminders.shared
     @State private var startingVisit = false
-    private enum Drawer: Hashable { case settings, account }
+    private enum Drawer: Hashable { case settings, account, appointmentReminders }
     @State private var visibleDrawers: Set<Drawer> = []
     @State private var showSettings = false
     @State private var showAccount = false
+    @State private var showAppointmentReminders = false
     @State private var pulseAnimation = false
     @State private var showDocumentScanner = false
     @State private var showCameraCapture = false
@@ -117,6 +118,8 @@ struct HomeView: View {
                     Menu {
                         Section {
                             Button("Account", systemImage: "person.crop.circle") { showAccount = true }
+                                .disabled(phase != .idle)
+                            Button("Visit reminders", systemImage: "calendar.badge.clock") { showAppointmentReminders = true }
                                 .disabled(phase != .idle)
                             Button("Settings", systemImage: "gearshape") { showSettings = true }
                                 .disabled(phase != .idle)
@@ -192,6 +195,18 @@ struct HomeView: View {
         .sheet(isPresented: $showAccount, onDismiss: { drawerDidDismiss(.account) }) {
             AccountSettingsView(isPresented: $showAccount)
                 .onAppear { visibleDrawers.insert(.account) }
+        }
+        .sheet(isPresented: $showAppointmentReminders, onDismiss: { drawerDidDismiss(.appointmentReminders) }) {
+            NavigationStack {
+                AppointmentReminderSettings()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close", systemImage: "xmark") { showAppointmentReminders = false }
+                                .labelStyle(.iconOnly)
+                        }
+                    }
+            }
+            .onAppear { visibleDrawers.insert(.appointmentReminders) }
         }
         .sheet(isPresented: $showSettings, onDismiss: { drawerDidDismiss(.settings) }) {
             SettingsView(isPresented: $showSettings, store: store, home: home, health: health,
@@ -470,6 +485,10 @@ struct HomeView: View {
             visibleDrawers.insert(.account)
             showAccount = false
         }
+        if showAppointmentReminders {
+            visibleDrawers.insert(.appointmentReminders)
+            showAppointmentReminders = false
+        }
         guard visibleDrawers.isEmpty,
               appointmentReminders.consume(owner: kindeAuth.accountID) else { return }
         guard captureRouter?.capture == nil, phase == .idle else { return }
@@ -658,7 +677,8 @@ struct HomeView: View {
     // MARK: - Shared handoff (App Group audio + photo share extensions)
 
     private func consumePendingSharedImportIfNeeded() async {
-        guard !isConsumingPendingSharedImport, !showSettings, !showAccount, visibleDrawers.isEmpty,
+        guard !isConsumingPendingSharedImport, !showSettings, !showAccount, !showAppointmentReminders,
+              visibleDrawers.isEmpty,
               !health.isTransferringData else { return }
         guard let sourceURL = pendingSharedImportURL else { return }
 

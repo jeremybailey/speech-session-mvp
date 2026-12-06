@@ -97,12 +97,12 @@ struct AppointmentItem: Identifiable {
         guard let ownerKey else { return }
         overrides[id] = value; defaults.set(overrides,forKey:ownerKey+".overrides"); changed()
     }
-    func preview(days:Int = 90) async -> [AppointmentItem] {
+    func preview(days: Int? = nil) async -> [AppointmentItem] {
         guard let key = ownerKey, readable, !selection.isEmpty else { return [] }
         let selected = calendars.filter { selection.contains($0.calendarIdentifier) }
         guard !selected.isEmpty else { return [] }
         let now = Date()
-        guard let end = Calendar.current.date(byAdding:.day,value:days,to:now) else { return [] }
+        guard let end = Calendar.current.date(byAdding: days == nil ? .year : .day, value: days ?? 1, to: now) else { return [] }
         let team = (try? await store?.healthSnapshot().careTeam.filter { $0.duplicateOf == nil }.map(\.name)) ?? []
         guard ownerKey == key else { return [] }
         let predicate = events.predicateForEvents(withStart:now,end:end,calendars:selected)
@@ -138,7 +138,11 @@ struct AppointmentItem: Identifiable {
             center.removeDeliveredNotifications(withIdentifiers:delivered.map(\.request.identifier).filter { $0.hasPrefix("cc.visit.") && (!active || !$0.hasPrefix((ownerKey ?? "none")+".")) })
             for item in upcoming {
                 if version != revision || Task.isCancelled { break }
-                if ours.contains(where:{ $0.identifier == item.id && ($0.content.userInfo["start"] as? Double) == item.start.timeIntervalSince1970 }) { continue }
+                if ours.contains(where: { request in
+                    request.identifier == item.id &&
+                    (request.content.userInfo["start"] as? Double) == item.start.timeIntervalSince1970 &&
+                    request.content.interruptionLevel == .timeSensitive
+                }) { continue }
                 do { try await schedule(id:item.id,start:item.start,test:false) }
                 catch { notice = "Some reminders could not be scheduled. Reopen the app to try again." }
             }
@@ -160,7 +164,9 @@ struct AppointmentItem: Identifiable {
         let content = UNMutableNotificationContent()
         content.title = test ? "Test appointment" : "Time for your appointment"
         content.body = "Open to record your visit."
-        content.sound = .default; content.categoryIdentifier = Self.category
+        content.sound = .default
+        content.interruptionLevel = .timeSensitive
+        content.categoryIdentifier = Self.category
         content.userInfo = ["start":start.timeIntervalSince1970]
         try await center.add(UNNotificationRequest(identifier:id,content:content,trigger:UNTimeIntervalNotificationTrigger(timeInterval:max(1,delay),repeats:false)))
     }
@@ -178,7 +184,7 @@ struct AppointmentItem: Identifiable {
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         let appointment = notification.request.content.categoryIdentifier == "cc.appointment"
-        Task { @MainActor in completionHandler(appointment ? [.banner, .sound] : []) }
+        Task { @MainActor in completionHandler(appointment ? [.banner, .list, .sound] : []) }
     }
 
     nonisolated func userNotificationCenter(
@@ -236,75 +242,266 @@ struct AppointmentItem: Identifiable {
 
 struct AppointmentReminderSettings: View {
     @ObservedObject var reminders = AppointmentReminders.shared
-    @Environment(\.scenePhase) private var phase
-    @State private var items: [AppointmentItem] = []
-    @State private var reviewing = false
-    @State private var showSkipped = false
-    @State private var loading = false
-    @State private var refreshID = UUID()
 
     var body: some View {
-        List {
+        Form {
             Group {
                 Section {
                     if reminders.readable {
-                        ForEach(reminders.calendars,id:\.calendarIdentifier) { calendar in
-                            Toggle(calendar.title,isOn:Binding(get:{ reminders.selection.contains(calendar.calendarIdentifier) },set:{ _ in reminders.select(calendar.calendarIdentifier) }))
+                        ForEach(reminders.calendars, id: \.calendarIdentifier) { calendar in
+                            Toggle(calendar.title, isOn: Binding(
+                                get: { reminders.selection.contains(calendar.calendarIdentifier) },
+                                set: { _ in reminders.select(calendar.calendarIdentifier) }
+                            ))
                         }
                         if reminders.calendars.isEmpty { Text("No calendars are available on this iPhone.") }
                     } else {
                         Button("Connect Apple Calendar") { Task { await reminders.access() } }
-                        Link("Open iPhone settings", destination:URL(string:UIApplication.openSettingsURLString)!)
+                        Link("Open iPhone settings", destination: URL(string: UIApplication.openSettingsURLString)!)
                     }
-                } header: { Text("Calendars") } footer: { Text("Choose calendars to check for appointments. Event details stay on this iPhone.") }
+                } header: {
+                    settingsHeading("Calendars")
+                } footer: {
+                    settingsHelp("Choose calendars to check for appointments. Event details stay on this iPhone.")
+                }
+
                 Section {
-                    Toggle("Remind me at appointment time",isOn:Binding(get:{ reminders.enabled },set:{ value in Task { await reminders.setEnabled(value) } }))
-                        .disabled(!reminders.enabled && (!reminders.readable || reminders.selection.isEmpty))
-                    Button("Preview next 90 days") { reviewing = true; refreshID = UUID() }
-                        .disabled(!reminders.readable || reminders.selection.isEmpty)
+                    Toggle("Remind me at appointment time", isOn: Binding(
+                        get: { reminders.enabled },
+                        set: { value in Task { await reminders.setEnabled(value) } }
+                    ))
+                    .disabled(!reminders.enabled && (!reminders.readable || reminders.selection.isEmpty))
+                    NavigationLink("Upcoming appointments") {
+                        UpcomingAppointmentsView(reminders: reminders)
+                    }
+                    .disabled(!reminders.readable || reminders.selection.isEmpty)
+                } header: {
+                    settingsHeading("Reminders")
+                } footer: {
+                    settingsHelp("Review appointments from the next year and choose which ones you want reminders for.")
+                }
+
+                Section {
                     Button("Send test reminder in 15 seconds") { Task { await reminders.testReminder() } }
-                    if !reminders.notice.isEmpty { Text(reminders.notice).font(.footnote) }
+                } header: {
+                    settingsHeading("Test notification")
                 }
-                if reviewing {
+
+                if !reminders.notice.isEmpty {
                     Section {
-                        Picker("Show",selection:$showSkipped) {
-                            Text("Would remind").tag(false)
-                            Text("Skipped").tag(true)
-                        }.pickerStyle(.segmented)
-                        let filtered = items.filter { (reminders.overrides[$0.id] ?? $0.suggested) != showSkipped }
-                        if loading { ProgressView() }
-                        else if filtered.isEmpty { Text("No matching events in the next 90 days.") }
-                        ForEach(filtered) { item in
-                            VStack(alignment:.leading,spacing:4) {
-                                Text(item.title)
-                                Text(item.start.formatted(date:.abbreviated,time:.shortened)).font(.footnote)
-                                Button(showSkipped ? "Remind me for this event" : "Skip this event") {
-                                    let desired = showSkipped
-                                    reminders.setOverride(desired == item.suggested ? nil : desired,for:item.id)
-                                }.font(.footnote)
-                            }
-                        }
-                    } header: { Text("90-day preview") } footer: { Text("Previewing sends no alerts. Your choices apply when reminders are enabled.") }
+                        Text(reminders.notice)
+                            .font(.footnote)
+                            .foregroundStyle(StoryDesignTokens.secondaryInk)
+                    }
                 }
+
                 if !reminders.selection.isEmpty || reminders.enabled {
-                    Button("Disconnect calendars",role:.destructive) { reminders.disconnect(); reviewing = false; items = [] }
+                    Section {
+                        Button("Disconnect calendars", role: .destructive) { reminders.disconnect() }
+                    }
                 }
             }
             .listRowBackground(StoryDesignTokens.surface)
         }
+        .formStyle(.grouped)
         .storyListCanvas()
         .foregroundStyle(StoryDesignTokens.ink, StoryDesignTokens.secondaryInk)
         .tint(StoryDesignTokens.action)
-        .navigationTitle("Appointment reminders")
-        .task(id:refreshID) {
-            guard reviewing else { return }
-            loading = true
-            let next = await reminders.preview()
-            guard !Task.isCancelled else { return }
-            items = next; loading = false
+        .navigationTitle("Visit reminders")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func settingsHeading(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.headline.bold())
+            .foregroundStyle(StoryDesignTokens.ink)
+            .textCase(nil)
+            .accessibilityAddTraits(.isHeader)
+    }
+    private func settingsHelp(_ message: LocalizedStringKey) -> some View {
+        Text(message)
+            .font(.footnote)
+            .foregroundStyle(StoryDesignTokens.secondaryInk)
+    }
+
+}
+
+private struct UpcomingAppointmentsView: View {
+    @ObservedObject var reminders: AppointmentReminders
+    @Environment(\.scenePhase) private var phase
+    @State private var items: [AppointmentItem] = []
+    @State private var adding = false
+    @State private var loading = true
+    @State private var refreshID = UUID()
+
+    private func hasReminder(_ item: AppointmentItem) -> Bool {
+        reminders.overrides[item.id] ?? item.suggested
+    }
+
+    private func removeReminder(for item: AppointmentItem) {
+        withAnimation {
+            reminders.setOverride(item.suggested ? false : nil, for: item.id)
         }
-        .onChange(of:reminders.selection) { _,_ in items = [];refreshID = UUID() }
-        .onReceive(NotificationCenter.default.publisher(for:.EKEventStoreChanged)) { _ in refreshID = UUID() }
-        .onChange(of:phase) { _,phase in if phase == .active { refreshID = UUID() } }
+    }
+
+    var body: some View {
+        let days = Dictionary(grouping: items.filter(hasReminder)) { Calendar.current.startOfDay(for: $0.start) }
+        List {
+            if !reminders.enabled {
+                Section {
+                    Label("Reminders are off", systemImage: "bell.slash")
+                } footer: {
+                    Text("You can choose appointments now. Alerts start when you turn on appointment reminders.")
+                }
+                .listRowBackground(StoryDesignTokens.surface)
+            }
+
+            if loading && items.isEmpty {
+                ProgressView("Finding appointments…")
+                    .listRowBackground(StoryDesignTokens.surface)
+            } else if days.isEmpty {
+                ContentUnavailableView("No appointment reminders", systemImage: "calendar",
+                                       description: Text("Tap Add to find an event in your selected calendars."))
+                    .listRowBackground(Color.clear)
+            } else {
+                ForEach(days.keys.sorted(), id: \.self) { day in
+                    Section {
+                        ForEach(days[day] ?? []) { item in
+                            HStack(spacing: 8) {
+                                AppointmentEventLabel(item: item)
+                                Button(role: .destructive) {
+                                    removeReminder(for: item)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                        .font(.title3)
+                                        .foregroundStyle(StoryDesignTokens.action)
+                                        .frame(minWidth: 44, minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove reminder for " + item.title)
+                            }
+                            .listRowSeparator(.visible)
+                            .swipeActions(allowsFullSwipe: false) {
+                                Button("Remove reminder", systemImage: "bell.slash", role: .destructive) {
+                                    removeReminder(for: item)
+                                }
+                            }
+                        }
+                    } header: {
+                        Text(day.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .textCase(nil)
+                    }
+                    .listRowBackground(StoryDesignTokens.surface)
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .storyListCanvas()
+        .foregroundStyle(StoryDesignTokens.ink, StoryDesignTokens.secondaryInk)
+        .tint(StoryDesignTokens.action)
+        .navigationTitle("Upcoming appointments")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Add appointment", systemImage: "plus") { adding = true }
+                    .labelStyle(.iconOnly)
+                    .disabled(!reminders.readable || reminders.selection.isEmpty)
+            }
+        }
+        .sheet(isPresented: $adding) {
+            AddAppointmentReminderView(items: items.filter { !hasReminder($0) }) { item in
+                reminders.setOverride(item.suggested ? nil : true, for: item.id)
+                adding = false
+            }
+        }
+        .task(id: refreshID) {
+            loading = true
+            let upcoming = await reminders.preview()
+            guard !Task.isCancelled else { return }
+            items = upcoming
+            loading = false
+        }
+        .onChange(of: reminders.selection) { _, _ in
+            items = []
+            refreshID = UUID()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in
+            refreshID = UUID()
+        }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { refreshID = UUID() }
+        }
+    }
+
+}
+
+private struct AddAppointmentReminderView: View {
+    let items: [AppointmentItem]
+    let add: (AppointmentItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        let matches = query.isEmpty ? [] : items.filter { $0.title.localizedStandardContains(query) }
+        NavigationStack {
+            List {
+                if query.isEmpty {
+                    ContentUnavailableView("Find a calendar event", systemImage: "calendar",
+                                           description: Text("Search your selected calendars for events in the next year."))
+                        .listRowBackground(Color.clear)
+                } else if matches.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .listRowBackground(Color.clear)
+                } else {
+                    ForEach(matches) { item in
+                        Button {
+                            add(item)
+                        } label: {
+                            AppointmentEventLabel(item: item, showsDate: true)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowSeparator(.visible)
+                        .listRowBackground(StoryDesignTokens.surface)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .storyListCanvas()
+            .navigationTitle("Add appointment")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always),
+                        prompt: "Search calendar events")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct AppointmentEventLabel: View {
+    let item: AppointmentItem
+    var showsDate = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(item.title)
+                .font(.headline)
+                .foregroundStyle(StoryDesignTokens.ink)
+            Text(showsDate ? item.start.formatted(date: .abbreviated, time: .shortened)
+                 : item.start.formatted(.dateTime.hour().minute()))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
