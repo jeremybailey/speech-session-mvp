@@ -46,6 +46,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check Ask anything submission during chat reload
+        run: python3 scripts/test_chat_submission.py
       - run: python3 scripts/lint_ui_sources.py
       - run: python3 -m unittest discover -s scripts -p test_lint_ui_sources.py
       - run: swift test
